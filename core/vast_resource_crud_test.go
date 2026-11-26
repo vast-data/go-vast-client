@@ -392,3 +392,23 @@ func TestResourceOpsSetAndClear(t *testing.T) {
 		t.Fatal("expected create flag cleared")
 	}
 }
+
+func TestIdentityFieldForRest_Telemetry(t *testing.T) {
+	deRest := &serverlessDummyRest{
+		DummyRest: &DummyRest{
+			ctx:         context.Background(),
+			resourceMap: make(map[string]ResourceEntry),
+		},
+	}
+	// Exercises PackTelemetry branch for both exact "telemetries" and "telemetries/*" paths.
+	if got := identityFieldForRest(deRest, "telemetries"); got != "" {
+		t.Errorf("expected empty identity field for telemetries, got %q", got)
+	}
+	if got := identityFieldForRest(deRest, "telemetries/traces"); got != "" {
+		t.Errorf("expected empty identity field for telemetries/traces, got %q", got)
+	}
+	// Regular DataEngine resource still resolves via PackDataEngine.
+	if got := identityFieldForRest(deRest, "functions"); got != "guid" {
+		t.Errorf("expected identity field 'guid' for DataEngine functions, got %q", got)
+	}
+}
