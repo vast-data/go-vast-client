@@ -97,6 +97,10 @@ func identityFieldForRest(rest VastRest, resourcePath string) string {
 	pack := openapi_schema.PackVMS
 	if rest != nil && strings.Trim(rest.GetApiRoot(), "/") == "serverless" {
 		pack = openapi_schema.PackDataEngine
+		trimmed := strings.Trim(resourcePath, "/")
+		if trimmed == "telemetries" || strings.HasPrefix(trimmed, "telemetries/") {
+			pack = openapi_schema.PackTelemetry
+		}
 	}
 	return openapi_schema.ResolveIdentityField(pack, resourcePath)
 }

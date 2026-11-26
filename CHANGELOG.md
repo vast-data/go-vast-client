@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## 0.170.0
+
+ENHANCEMENTS:
+
+* **DataEngine Telemetry OpenAPI Pack (`PackTelemetry`)**: Added `openapi_schema.PackTelemetry` (`openapi_schema/packs/telemetry.tar.gz`) and consolidated all embedded OpenAPI packs under `openapi_schema/packs/*.tar.gz` (`api.tar.gz`, `dataengine.tar.gz`, `telemetry.tar.gz`). Added `make gen-openapi-tar-telemetry` and `--path-prefix` support in `codegen/misc/convert_swagger.py` / `pack_oas3.go`.
+* **DataEngine Telemetry Resources**: Added untyped and typed resources `Telemetry`, `Traces`, `Logs`, and `Metrics` on `rest/dataengine` (`rest.DataEngine.{Telemetry,Traces,Logs,Metrics}`), along with generated telemetry models (`resources/typed/dataengine/{telemetry,trace,log,metric}_autogen.go` and `telemetry_components.go`).
+* **Raw OpenAPI Response Schema Lookup**: Added `openapi_schema.GetRawResponseModelSchema` to inspect full wire response schemas without unwrapping pagination envelopes, and scoped DRF `"results"` unwrapping to `PackVMS` so non-VMS responses with a `"results"` field (such as `/telemetries/metrics`) are not unwrapped.
+* **Cycle-Safe Typed Codegen**: Added recursive schema cycle breaking (`BeginType` / `PreferComponentRefs`) in `codegen/cmd/generate-typed-resources` to support self-referential telemetry component schemas (`SpansTree`).
+
 ## 0.169.0
 
 BUG FIXES:

@@ -38,39 +38,46 @@ make generate-typed    # Generate typed resources only
 make generate-untyped  # Generate untyped resources only
 ```
 
-## OpenAPI packs (VMS + DataEngine)
+## OpenAPI packs (VMS + DataEngine + Telemetry)
 
-The client embeds **two** OpenAPI archives under `openapi_schema/`:
+All archives live under one subfolder and are loaded via `embed.FS`:
 
-| Pack | Archive | Source | Make target |
-|------|---------|--------|-------------|
-| VMS | `api.tar.gz` | Swagger 2.0 → convert to OAS3 | `make gen-openapi-tar <swagger.yaml>` |
-| DataEngine | `dataengine.tar.gz` | OpenAPI 3.x as-is (skip conversion) | `make gen-openapi-tar-dataengine <openapi3.yaml>` |
+| Pack | Archive (`embed.FS` path) | Source | Make target |
+|------|---------------------------|--------|-------------|
+| VMS | `packs/api.tar.gz` | Swagger 2.0 → convert to OAS3 | `make gen-openapi-tar <swagger.yaml>` |
+| DataEngine | `packs/dataengine.tar.gz` | OpenAPI 3.x as-is (skip conversion) | `make gen-openapi-tar-dataengine <openapi3.yaml>` |
+| Telemetry | `packs/telemetry.tar.gz` | OpenAPI 3.x + `--path-prefix telemetries` | `make gen-openapi-tar-telemetry <openapi3.yaml>` |
 
 ```bash
-# VMS (unchanged) — path is required
+# VMS — path is required
 make gen-openapi-tar /path/to/vms_swagger.yaml
 
 # DataEngine / serverless — path is required (no default location)
 make gen-openapi-tar-dataengine /path/to/provisioning.yaml
 make gen-openapi-tar-dataengine /path/to/provisioning.yaml --debug
+
+# DataEngine telemetries-query (same rest facade; paths prefixed /telemetries)
+make gen-openapi-tar-telemetry /path/to/telemetries_query.yaml
 ```
 
 Obtain the YAML from a DataEngine-enabled export or from an `orion/serverless` checkout
-(`api/spec/provisioning.yaml`). There is **no** hardcoded path inside this repo.
+(`api/spec/provisioning.yaml`, `api/spec/telemetries_query.yaml`). There is **no** hardcoded path inside this repo.
 
 OpenAPI 3.x inputs are detected automatically (`openapi: 3.x`); swagger2→v3 conversion is skipped.
 External `$ref`s (e.g. `common.yaml`) are internalized into the pack so the embed is self-contained.
+Telemetry packing rewrites paths with `--path-prefix telemetries` so resource paths align with the
+VMS gateway (`/api/{version}/serverless/telemetries/...`).
 
 Runtime:
 
-- `openapi_schema.PackVMS` / `PackDataEngine`
+- `openapi_schema.FS` (`embed.FS` of `packs/*.tar.gz`) + `PackVMS` / `PackDataEngine` / `PackTelemetry`
 - `GetAllPaths(Pack…)`, `GetOpenApiResource(Pack…)`, …
-- Facades: nested rest `rest/dataengine` → `vms.DataEngine.*`
+- Facades: nested rest `rest/dataengine` → `vms.DataEngine.*` (telemetry is on the same rest, not a sub-rest)
 - URL shape: `/api/{version}/serverless/{resource}/` (`apiRoot = "serverless"`; VMS rest uses empty `apiRoot`)
+- Telemetry URL shape: `/api/{version}/serverless/telemetries/{resource}/`
 - Untyped resources: `resources/untyped/dataengine`
-- Typed resources: `resources/typed/dataengine` (`make generate-typed PACK=dataengine`)
-- Pack for codegen is inferred from the rest file path (`rest/dataengine/` → DataEngine)
+- Typed resources: `resources/typed/dataengine` (`make generate-typed PACK=dataengine` regenerates provisioning + telemetries-query together)
+- Pack for codegen is inferred from the rest file path (`rest/dataengine/` → DataEngine); resource paths under `telemetries/` still resolve schemas via `PackTelemetry` at runtime
 - Use `PACK=vms|dataengine|all` with `make generate-typed` so VMS outputs are not rewritten when only DataEngine changed
 
 ## SearchParams and RawData

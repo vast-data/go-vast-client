@@ -10,7 +10,7 @@ import (
 )
 
 var (
-	//go:embed api.tar.gz dataengine.tar.gz
+	//go:embed packs/*.tar.gz
 	FS embed.FS
 )
 
@@ -607,10 +607,12 @@ func GetResponseModelSchemaUnresolved(pack Pack, httpMethod, resourcePath string
 		// Return unresolved schema - check for paginated first
 		rootSchema := content.Schema
 		if rootSchema.Value != nil && rootSchema.Value.Properties != nil {
-			if resultsRef, ok := rootSchema.Value.Properties["results"]; ok {
-				// VMS DRF paginated response - return the items schema
-				if resultsRef.Value != nil && resultsRef.Value.Items != nil {
-					return resultsRef.Value.Items, nil
+			if pack == PackVMS {
+				if resultsRef, ok := rootSchema.Value.Properties["results"]; ok {
+					// VMS DRF paginated response - return the items schema
+					if resultsRef.Value != nil && resultsRef.Value.Items != nil {
+						return resultsRef.Value.Items, nil
+					}
 				}
 			}
 			if dataRef, ok := rootSchema.Value.Properties["data"]; ok {
@@ -695,7 +697,46 @@ func GetResponseModelSchema(pack Pack, httpMethod, resourcePath string) (*openap
 		return getResponseModelSchemaForGET(pack, resource, resourcePath)
 	}
 
-	// For non-GET methods, check status codes 200, 201, 202
+	return getRawResponseModelSchemaForOperation(pack, operation, httpMethod, resourcePath)
+}
+
+// GetRawResponseModelSchema extracts the resolved response schema for a given
+// HTTP method and resource path WITHOUT unwrapping pagination envelopes
+// ("results", "data") or flat array items. Use this when the caller wants the
+// full wire response object (e.g. Data Engine telemetry list queries that return
+// {"data": [...], "pagination": {...}}).
+func GetRawResponseModelSchema(pack Pack, httpMethod, resourcePath string) (*openapi3.SchemaRef, error) {
+	resource, err := GetOpenApiResource(pack, resourcePath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get OpenAPI resource %q: %w", resourcePath, err)
+	}
+	if resource == nil {
+		return &openapi3.SchemaRef{Value: &openapi3.Schema{}}, nil
+	}
+
+	var operation *openapi3.Operation
+	switch httpMethod {
+	case "GET":
+		operation = resource.Get
+	case "POST":
+		operation = resource.Post
+	case "PATCH":
+		operation = resource.Patch
+	case "PUT":
+		operation = resource.Put
+	case "DELETE":
+		operation = resource.Delete
+	default:
+		return nil, fmt.Errorf("unsupported HTTP method for response: %s", httpMethod)
+	}
+	if operation == nil {
+		return &openapi3.SchemaRef{Value: &openapi3.Schema{}}, nil
+	}
+	return getRawResponseModelSchemaForOperation(pack, operation, httpMethod, resourcePath)
+}
+
+func getRawResponseModelSchemaForOperation(pack Pack, operation *openapi3.Operation, httpMethod, resourcePath string) (*openapi3.SchemaRef, error) {
+	// Check status codes 200, 201, 202
 	for _, code := range []int{200, 201, 202} {
 		resp := operation.Responses.Status(code)
 		schemaRef := extractSchemaFromResponse(resp)
@@ -737,13 +778,15 @@ func getResponseModelSchemaForGET(pack Pack, resource *openapi3.PathItem, resour
 
 	rootSchema := ResolveComposedSchema(pack, ResolveAllRefs(pack, content.Schema))
 
-	// 1. Check if response is paginated with "results" field (VMS DRF)
+	// 1. Check if response is paginated: VMS DRF uses "results", DataEngine/Telemetry use "data"
 	if rootSchema.Type != nil && (*rootSchema.Type).Is("object") && rootSchema.Properties != nil {
-		if resultsRef, ok := rootSchema.Properties["results"]; ok {
-			resultsSchema := ResolveComposedSchema(pack, ResolveAllRefs(pack, resultsRef))
-			if resultsSchema.Type != nil && (*resultsSchema.Type).Is("array") && resultsSchema.Items != nil {
-				itemSchema := ResolveComposedSchema(pack, ResolveAllRefs(pack, resultsSchema.Items))
-				return &openapi3.SchemaRef{Value: itemSchema}, nil
+		if pack == PackVMS {
+			if resultsRef, ok := rootSchema.Properties["results"]; ok {
+				resultsSchema := ResolveComposedSchema(pack, ResolveAllRefs(pack, resultsRef))
+				if resultsSchema.Type != nil && (*resultsSchema.Type).Is("array") && resultsSchema.Items != nil {
+					itemSchema := ResolveComposedSchema(pack, ResolveAllRefs(pack, resultsSchema.Items))
+					return &openapi3.SchemaRef{Value: itemSchema}, nil
+				}
 			}
 		}
 		// 1b. DataEngine cursor-paginated response with "data" field

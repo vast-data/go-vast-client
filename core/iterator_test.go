@@ -1253,6 +1253,5 @@ func TestDataEngineIterator_FetchErrors(t *testing.T) {
 // emptyRenderable satisfies Renderable but is neither Record nor RecordSet.
 type emptyRenderable struct{}
 
-func (emptyRenderable) PrettyTable() string                 { return "" }
+func (emptyRenderable) PrettyTable() string                { return "" }
 func (emptyRenderable) PrettyJson(indent ...string) string { return "" }
-

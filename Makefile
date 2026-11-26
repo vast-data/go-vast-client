@@ -128,7 +128,7 @@ autogen: ## Generate all typed and untyped resources
 	@echo "All code generation completed!"
 	@echo "========================================="
 
-generate-typed: ## Generate typed resources (PACK=all|vms|dataengine)
+generate-typed: ## Generate typed resources (PACK=all|vms|dataengine; dataengine includes telemetry)
 	@echo "Generating typed resources (PACK=$(or $(PACK),all))..."
 	cd $(MAKEFILE_DIR)codegen && go build -tags tools -o bin/generate-typed-resources ./cmd/generate-typed-resources
 	cd $(MAKEFILE_DIR)codegen && ./bin/generate-typed-resources -pack=$(or $(PACK),all)
@@ -155,6 +155,11 @@ ifeq (gen-openapi-tar-dataengine, $(firstword $(MAKECMDGOALS)))
   $(foreach arg,$(runargs),$(eval $(arg):;@true))
 endif
 
+ifeq (gen-openapi-tar-telemetry, $(firstword $(MAKECMDGOALS)))
+  runargs := $(wordlist 2, $(words $(MAKECMDGOALS)), $(MAKECMDGOALS))
+  $(foreach arg,$(runargs),$(eval $(arg):;@true))
+endif
+
 ifeq (validate-api, $(firstword $(MAKECMDGOALS)))
   runargs := $(wordlist 2, $(words $(MAKECMDGOALS)), $(MAKECMDGOALS))
   $(foreach arg,$(runargs),$(eval $(arg):;@true))
@@ -167,7 +172,8 @@ endif
 #     - Automatically fixes known problems (null properties, missing types)
 #     - Provides detailed debugging information
 #     - Converts Swagger 2.0 → OpenAPI v3 (or packs OpenAPI 3.x as-is)
-#     - Creates final output in openapi_schema/: api.tar.gz
+#     - Creates final output in openapi_schema/packs/<name>.tar.gz
+#       (single embed.FS subdirectory for all packs)
 #
 #   Usage:
 #     make gen-openapi-tar <path> [options]
@@ -179,32 +185,35 @@ endif
 #     --debug        - Enable detailed debugging output
 #     --no-auto-fix  - Disable automatic fixes (validation only)
 #     --output-dir   - Custom output directory for intermediate files
-#     --pack-name    - Tarball basename (default: api → api.tar.gz)
 #
 #   Examples:
 #     make gen-openapi-tar ./specs/swagger.yaml
 #     make gen-openapi-tar /tmp/vast-openapi.yaml --debug
 #     make gen-openapi-tar ./specs/swagger.yaml --no-auto-fix
 OPENAPI_SCHEMA_DIR := $(CURDIR)/openapi_schema
+OPENAPI_PACKS_DIR  := $(OPENAPI_SCHEMA_DIR)/packs
 
-gen-openapi-tar: ## Convert Swagger/OpenAPI YAML to tarball with validation & auto-fixes
+gen-openapi-tar: ## Convert Swagger/OpenAPI YAML → openapi_schema/packs/api.tar.gz
 	@set -e; \
 	args="$(runargs)"; \
 	if [ -z "$$args" ]; then \
 		echo "❌ Usage: make gen-openapi-tar <path> [options]"; \
 		echo "   Example: make gen-openapi-tar /path/to/swagger.yaml --debug"; \
-		echo "   Options: --debug --no-auto-fix --output-dir /custom/dir --pack-name api"; \
+		echo "   Options: --debug --no-auto-fix --output-dir /custom/dir"; \
 		exit 1; \
 	fi; \
 	echo "🚀 Running enhanced OpenAPI conversion with validation and auto-fixes..."; \
-	rm -f $(OPENAPI_SCHEMA_DIR)/api.tar.gz; \
-	python3 $(CURDIR)/codegen/misc/convert_swagger.py $$args --pack-name api --dest-dir $(OPENAPI_SCHEMA_DIR); \
-	echo "✅ Enhanced conversion completed! Outputs: $(OPENAPI_SCHEMA_DIR)/api.tar.gz"
+	mkdir -p $(OPENAPI_PACKS_DIR); \
+	rm -f $(OPENAPI_PACKS_DIR)/api.tar.gz; \
+	python3 $(CURDIR)/codegen/misc/convert_swagger.py $$args \
+		--pack-name api \
+		--dest-dir $(OPENAPI_PACKS_DIR); \
+	echo "✅ Enhanced conversion completed! Outputs: $(OPENAPI_PACKS_DIR)/api.tar.gz"
 
-# Pack DataEngine (serverless) OpenAPI 3.x into openapi_schema/dataengine.tar.gz
+# Pack DataEngine (serverless) OpenAPI 3.x into openapi_schema/packs/dataengine.tar.gz
 #
 #   Detects openapi: 3.x and skips swagger2→v3 conversion. Resolves/internalizes
-#   external $refs so the embed is self-contained. Does NOT touch api.tar.gz.
+#   external $refs so the embed is self-contained. Does NOT touch packs/api.tar.gz.
 #
 #   Usage:
 #     make gen-openapi-tar-dataengine <path-to-openapi3.yaml> [options]
@@ -220,7 +229,7 @@ gen-openapi-tar: ## Convert Swagger/OpenAPI YAML to tarball with validation & au
 #   Examples:
 #     make gen-openapi-tar-dataengine /path/to/provisioning.yaml
 #     make gen-openapi-tar-dataengine ./provisioning.openapi.yaml --debug
-gen-openapi-tar-dataengine: ## Pack DataEngine OpenAPI 3.x → openapi_schema/dataengine.tar.gz
+gen-openapi-tar-dataengine: ## Pack DataEngine OpenAPI 3.x → openapi_schema/packs/dataengine.tar.gz
 	@set -e; \
 	args="$(runargs)"; \
 	if [ -z "$$args" ]; then \
@@ -236,14 +245,55 @@ gen-openapi-tar-dataengine: ## Pack DataEngine OpenAPI 3.x → openapi_schema/da
 		echo "   Pass a real path to an OpenAPI 3.x YAML (e.g. provisioning.yaml)."; \
 		exit 1; \
 	fi; \
-	echo "🚀 Packing DataEngine OpenAPI 3.x → dataengine.tar.gz"; \
+	echo "🚀 Packing DataEngine OpenAPI 3.x → packs/dataengine.tar.gz"; \
 	echo "   Source: $$spec"; \
-	rm -f $(OPENAPI_SCHEMA_DIR)/dataengine.tar.gz; \
+	mkdir -p $(OPENAPI_PACKS_DIR); \
+	rm -f $(OPENAPI_PACKS_DIR)/dataengine.tar.gz; \
 	python3 $(CURDIR)/codegen/misc/convert_swagger.py $$args \
 		--pack-name dataengine \
 		--output-dir /tmp/apiconv-dataengine \
-		--dest-dir $(OPENAPI_SCHEMA_DIR); \
-	echo "✅ DataEngine pack completed! Outputs: $(OPENAPI_SCHEMA_DIR)/dataengine.tar.gz"
+		--dest-dir $(OPENAPI_PACKS_DIR); \
+	echo "✅ DataEngine pack completed! Outputs: $(OPENAPI_PACKS_DIR)/dataengine.tar.gz"
+
+# Pack DataEngine telemetries-query OpenAPI 3.x into openapi_schema/packs/telemetry.tar.gz
+#
+#   Same DataEngine rest facade (vms.DataEngine.*), not a nested sub-rest.
+#   Paths are rewritten with --path-prefix telemetries so resource paths
+#   telemetries/traces match the VMS gateway:
+#     /api/{version}/serverless/telemetries/traces
+#
+#   Usage:
+#     make gen-openapi-tar-telemetry <path-to-telemetries_query.yaml> [options]
+#
+#   Examples:
+#     make gen-openapi-tar-telemetry /path/to/telemetries_query.yaml
+#     make gen-openapi-tar-telemetry ./telemetries_query.yaml --debug
+gen-openapi-tar-telemetry: ## Pack telemetries-query OpenAPI 3.x → openapi_schema/packs/telemetry.tar.gz
+	@set -e; \
+	args="$(runargs)"; \
+	if [ -z "$$args" ]; then \
+		echo "❌ Usage: make gen-openapi-tar-telemetry <path-to-telemetries_query.yaml> [options]"; \
+		echo "   Example: make gen-openapi-tar-telemetry /path/to/telemetries_query.yaml"; \
+		echo "   Options: --debug --output-dir /custom/dir"; \
+		exit 1; \
+	fi; \
+	spec="$$(echo $$args | awk '{print $$1}')"; \
+	if [ ! -f "$$spec" ]; then \
+		echo "❌ Telemetry OpenAPI not found: $$spec"; \
+		echo "   Pass a real path to telemetries_query.yaml."; \
+		exit 1; \
+	fi; \
+	echo "🚀 Packing telemetries-query OpenAPI 3.x → packs/telemetry.tar.gz"; \
+	echo "   Source: $$spec"; \
+	echo "   Path prefix: /telemetries (VMS gateway alignment)"; \
+	mkdir -p $(OPENAPI_PACKS_DIR); \
+	rm -f $(OPENAPI_PACKS_DIR)/telemetry.tar.gz; \
+	python3 $(CURDIR)/codegen/misc/convert_swagger.py $$args \
+		--pack-name telemetry \
+		--path-prefix telemetries \
+		--output-dir /tmp/apiconv-telemetry \
+		--dest-dir $(OPENAPI_PACKS_DIR); \
+	echo "✅ Telemetry pack completed! Outputs: $(OPENAPI_PACKS_DIR)/telemetry.tar.gz"
 
 # Validate Swagger/OpenAPI schema
 #

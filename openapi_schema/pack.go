@@ -16,15 +16,27 @@ import (
 type Pack string
 
 const (
-	// PackVMS is the classic VMS Management OpenAPI pack (api.tar.gz).
+	// packsDir is the single embed.FS subdirectory under openapi_schema/
+	// that holds all pack archives.
+	packsDir = "packs"
+
+	// PackVMS is the classic VMS Management OpenAPI pack (packs/api.tar.gz).
 	PackVMS Pack = "vms"
-	// PackDataEngine is the DataEngine / serverless provisioning OpenAPI pack (dataengine.tar.gz).
+	// PackDataEngine is the DataEngine / serverless provisioning OpenAPI pack
+	// (packs/dataengine.tar.gz).
 	PackDataEngine Pack = "dataengine"
+	// PackTelemetry is the DataEngine telemetries-query OpenAPI pack
+	// (packs/telemetry.tar.gz). Paths are stored under /telemetries/... to match
+	// the VMS gateway (/api/{version}/serverless/telemetries/...). Same
+	// DataEngine rest facade; not a nested sub-rest.
+	PackTelemetry Pack = "telemetry"
 )
 
+// packArchives maps each Pack to its basename under packs/.
 var packArchives = map[Pack]string{
 	PackVMS:        "api.tar.gz",
 	PackDataEngine: "dataengine.tar.gz",
+	PackTelemetry:  "telemetry.tar.gz",
 }
 
 type packState struct {
@@ -36,20 +48,32 @@ type packState struct {
 var packs = map[Pack]*packState{
 	PackVMS:        {},
 	PackDataEngine: {},
+	PackTelemetry:  {},
+}
+
+// packArchivePath returns the embed.FS path for a pack archive
+// (always forward-slash, e.g. "packs/dataengine.tar.gz").
+func packArchivePath(pack Pack) (string, error) {
+	name, ok := packArchives[pack]
+	if !ok {
+		return "", fmt.Errorf("no archive registered for OpenAPI pack %q", pack)
+	}
+	return packsDir + "/" + name, nil
 }
 
 // loadOpenAPIDoc loads and caches the OpenAPI document for the given pack.
 func loadOpenAPIDoc(pack Pack) (*openapi3.T, error) {
 	state, ok := packs[pack]
 	if !ok {
-		return nil, fmt.Errorf("unknown OpenAPI pack %q (known: %s, %s)", pack, PackVMS, PackDataEngine)
-	}
-	archive, ok := packArchives[pack]
-	if !ok {
-		return nil, fmt.Errorf("no archive registered for OpenAPI pack %q", pack)
+		return nil, fmt.Errorf("unknown OpenAPI pack %q (known: %s, %s, %s)", pack, PackVMS, PackDataEngine, PackTelemetry)
 	}
 
 	state.once.Do(func() {
+		archive, err := packArchivePath(pack)
+		if err != nil {
+			state.err = err
+			return
+		}
 		state.doc, state.err = loadOpenAPIDocFromArchive(archive)
 	})
 	return state.doc, state.err

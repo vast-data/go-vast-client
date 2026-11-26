@@ -10,6 +10,8 @@
 //	INPUT_PATH  - path to OpenAPI 3 YAML or JSON (required)
 //	OUTPUT_DIR  - directory for api.json and the tarball (default /tmp/apiconv)
 //	OUTPUT_TAR  - tarball filename inside OUTPUT_DIR (default api.tar.gz)
+//	PATH_PREFIX - optional path prefix (e.g. telemetries). Rewrites /traces → /telemetries/traces
+//	              so resource paths under ApiRoot "serverless" match the VMS gateway.
 package main
 
 import (
@@ -39,6 +41,7 @@ func main() {
 	if tarName == "" {
 		tarName = "api.tar.gz"
 	}
+	pathPrefix := strings.Trim(os.Getenv("PATH_PREFIX"), "/")
 
 	if err := os.MkdirAll(outputDir, 0755); err != nil {
 		log.Fatalf("❌ Failed to create output directory: %v", err)
@@ -52,6 +55,13 @@ func main() {
 	// Inline external $refs (e.g. common.yaml) so the embedded pack is self-contained.
 	doc.InternalizeRefs(context.Background(), nil)
 	log.Println("✅ Internalized external $refs into components")
+
+	if pathPrefix != "" {
+		if err := prefixPaths(doc, pathPrefix); err != nil {
+			log.Fatalf("❌ Failed to apply PATH_PREFIX %q: %v", pathPrefix, err)
+		}
+		log.Printf("✅ Prefixed OpenAPI paths with /%s", pathPrefix)
+	}
 
 	jsonOut := filepath.Join(outputDir, "api.json")
 	f, err := os.Create(jsonOut)
@@ -74,6 +84,31 @@ func main() {
 		log.Fatalf("❌ Failed to create tarball: %v", err)
 	}
 	log.Println("✅ Created", tarOut)
+}
+
+// prefixPaths rewrites every path key to /{prefix}{path} (e.g. /traces → /telemetries/traces).
+func prefixPaths(doc *openapi3.T, prefix string) error {
+	if doc == nil || doc.Paths == nil {
+		return nil
+	}
+	old := doc.Paths.Map()
+	if len(old) == 0 {
+		return nil
+	}
+	prefixed := openapi3.NewPathsWithCapacity(len(old))
+	for path, item := range old {
+		trimmed := "/" + strings.TrimLeft(path, "/")
+		newPath := "/" + prefix + trimmed
+		if strings.HasPrefix(trimmed, "/"+prefix+"/") || trimmed == "/"+prefix {
+			newPath = trimmed // already prefixed
+		}
+		if existing := prefixed.Value(newPath); existing != nil {
+			return fmt.Errorf("path collision after prefix: %s", newPath)
+		}
+		prefixed.Set(newPath, item)
+	}
+	doc.Paths = prefixed
+	return nil
 }
 
 func loadOpenAPI3(path string) (*openapi3.T, error) {

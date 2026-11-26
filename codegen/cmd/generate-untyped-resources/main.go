@@ -102,7 +102,7 @@ func main() {
 		}
 		// DataEngine extra-method codegen still needs pack-aware schema lookups in
 		// this generator; CRUD facades work today via rest.DataEngine.*.
-		if config.Pack == string(api.PackDataEngine) {
+		if config.Pack == string(api.PackDataEngine) || config.Pack == string(api.PackTelemetry) {
 			fmt.Printf("  skipping DataEngine resource %s (CRUD-only until pack-aware untyped codegen)\n", config.Name)
 			continue
 		}

@@ -27,25 +27,34 @@ import (
 var activePack = api.PackVMS
 
 func setActivePack(pack string) {
-	if pack == string(api.PackDataEngine) {
+	switch pack {
+	case string(api.PackDataEngine):
 		activePack = api.PackDataEngine
-		return
+	case string(api.PackTelemetry):
+		activePack = api.PackTelemetry
+	default:
+		activePack = api.PackVMS
 	}
-	activePack = api.PackVMS
 }
 
 func packageForPack(pack string) string {
-	if pack == string(api.PackDataEngine) {
+	if isDataEngineFamilyPack(pack) {
 		return "dataengine"
 	}
 	return "typed"
 }
 
 func outputDirForPack(base, pack string) string {
-	if pack == string(api.PackDataEngine) {
+	if isDataEngineFamilyPack(pack) {
 		return filepath.Join(base, "dataengine")
 	}
 	return base
+}
+
+// isDataEngineFamilyPack reports packs that emit into resources/*/dataengine
+// (provisioning + telemetries-query share the DataEngine rest facade).
+func isDataEngineFamilyPack(pack string) bool {
+	return pack == string(api.PackDataEngine) || pack == string(api.PackTelemetry)
 }
 
 func includePack(pack, filter string) bool {
@@ -53,9 +62,10 @@ func includePack(pack, filter string) bool {
 	case "", "all":
 		return true
 	case "dataengine":
-		return pack == string(api.PackDataEngine)
+		// Provisioning + telemetries-query are one DataEngine unit (same rest).
+		return isDataEngineFamilyPack(pack)
 	case "vms":
-		return pack != string(api.PackDataEngine)
+		return !isDataEngineFamilyPack(pack)
 	default:
 		return true
 	}
@@ -140,6 +150,11 @@ type NestedType struct {
 // TypeRegistry keeps track of generated types to avoid duplicates
 type TypeRegistry struct {
 	types map[string]*NestedType
+	// PreferComponentRefs, when true, types direct $refs to object component
+	// schemas as Component_X instead of inlining nested copies. Required for
+	// recursive telemetry schemas (SpansTree); left off for VMS/DataEngine
+	// packs to avoid rewriting existing generated APIs.
+	PreferComponentRefs bool
 }
 
 func NewTypeRegistry() *TypeRegistry {
@@ -151,7 +166,10 @@ func NewTypeRegistry() *TypeRegistry {
 // RegisterType adds a new nested type to the registry
 func (tr *TypeRegistry) RegisterType(name string, fields []Field, section string) string {
 	if existing, exists := tr.types[name]; exists {
-		// Type already exists, return existing name
+		// Update fields if this was a cycle-breaking placeholder (BeginType).
+		if len(existing.Fields) == 0 && len(fields) > 0 {
+			existing.Fields = fields
+		}
 		return existing.Name
 	}
 
@@ -162,6 +180,26 @@ func (tr *TypeRegistry) RegisterType(name string, fields []Field, section string
 	}
 	tr.types[name] = nestedType
 	return name
+}
+
+// BeginType reserves a nested type name before generating its fields.
+// Returns false if the type is already registered (including in-progress),
+// which breaks recursive schemas such as SpansTree → children → SpansTree.
+func (tr *TypeRegistry) BeginType(name, section string) bool {
+	if _, exists := tr.types[name]; exists {
+		return false
+	}
+	tr.types[name] = &NestedType{
+		Name:    name,
+		Section: section,
+	}
+	return true
+}
+
+// HasType reports whether name is already registered (completed or in progress).
+func (tr *TypeRegistry) HasType(name string) bool {
+	_, exists := tr.types[name]
+	return exists
 }
 
 // GetTypes returns all registered types sorted by name for consistent generation
@@ -1070,7 +1108,7 @@ type TemplateData struct {
 }
 
 func main() {
-	packFlag := flag.String("pack", "all", "OpenAPI pack to generate: all, vms, or dataengine")
+	packFlag := flag.String("pack", "all", "OpenAPI pack to generate: all, vms, or dataengine (dataengine includes telemetries-query)")
 	flag.Parse()
 	packFilter := strings.ToLower(strings.TrimSpace(*packFlag))
 	switch packFilter {
@@ -1275,7 +1313,7 @@ func main() {
 			readURL := resource.GetOperationsURL()
 			if readURL != "" {
 				readByIdURL := "/" + strings.Trim(readURL, "/") + "/{id}/"
-				if resource.Pack == string(api.PackDataEngine) {
+				if isDataEngineFamilyPack(resource.Pack) {
 					readByIdURL = collectionItemURL(readURL)
 				}
 				// Check if READ returns ambiguous object
@@ -1294,7 +1332,7 @@ func main() {
 			updateURL := resource.GetOperationsURL()
 			if updateURL != "" {
 				updateByIdURL := "/" + strings.Trim(updateURL, "/") + "/{id}/"
-				if resource.Pack == string(api.PackDataEngine) {
+				if isDataEngineFamilyPack(resource.Pack) {
 					updateByIdURL = collectionItemURL(updateURL)
 				}
 				// Check if PATCH/PUT has valid response schema or returns 204
@@ -1514,7 +1552,7 @@ func main() {
 						// UPDATE-only (no CREATE)
 						createMethod = "PATCH"
 						baseURL := resource.GetOperationsURL()
-						if resource.Pack == string(api.PackDataEngine) {
+						if isDataEngineFamilyPack(resource.Pack) {
 							createURL = collectionItemURL(baseURL)
 						} else {
 							createURL = "/" + strings.Trim(baseURL, "/") + "/{id}/"
@@ -1763,7 +1801,7 @@ func main() {
 			}
 			// GET by ID summary
 			getByIdPath := "/" + strings.Trim(searchURL, "/") + "/{id}/"
-			if resource.Pack == string(api.PackDataEngine) {
+			if isDataEngineFamilyPack(resource.Pack) {
 				getByIdPath = collectionItemURL(searchURL)
 			}
 			if summary, err := api.GetOperationSummary(activePack, "GET", getByIdPath); err == nil {
@@ -1776,7 +1814,7 @@ func main() {
 				resourceData.CreateSummary = summary
 			}
 
-			if resource.Pack == string(api.PackDataEngine) {
+			if isDataEngineFamilyPack(resource.Pack) {
 				itemPath := collectionItemURL(resource.GetOperationsURL())
 				if itemPath == "" {
 					itemPath = collectionItemURL(createURL)
@@ -1811,7 +1849,7 @@ func main() {
 
 			// Extract DELETE parameters (query params and body params)
 			deleteParamsURL := createURL
-			if resource.Pack == string(api.PackDataEngine) {
+			if isDataEngineFamilyPack(resource.Pack) {
 				if u := resource.GetOperationsURL(); u != "" {
 					deleteParamsURL = u
 				}
@@ -1944,7 +1982,7 @@ func main() {
 	var formatDirs []string
 	if writeVMS {
 		vmsComponentsFile := filepath.Join(outputDir, "common_components.go")
-		if err := generateCommonComponentsFile(vmsComponentsFile, api.PackVMS, "typed"); err != nil {
+		if err := generateCommonComponentsFile(vmsComponentsFile, api.PackVMS, "typed", nil); err != nil {
 			log.Fatalf("Failed to generate common_components.go: %v", err)
 		}
 		fmt.Printf("✅ Generated %s\n", vmsComponentsFile)
@@ -1952,11 +1990,21 @@ func main() {
 	}
 
 	if writeDE {
+		// Provisioning + telemetries-query share the DataEngine package.
 		deComponentsFile := filepath.Join(deOutDir, "common_components.go")
-		if err := generateCommonComponentsFile(deComponentsFile, api.PackDataEngine, "dataengine"); err != nil {
+		if err := generateCommonComponentsFile(deComponentsFile, api.PackDataEngine, "dataengine", nil); err != nil {
 			log.Fatalf("Failed to generate DataEngine common_components.go: %v", err)
 		}
 		fmt.Printf("✅ Generated %s\n", deComponentsFile)
+
+		// Telemetry schemas from the second DataEngine swagger (skip names
+		// already emitted from provisioning / shared common.yaml refs).
+		deComponentNames := componentSchemaNames(api.PackDataEngine)
+		telemetryComponentsFile := filepath.Join(deOutDir, "telemetry_components.go")
+		if err := generateCommonComponentsFile(telemetryComponentsFile, api.PackTelemetry, "dataengine", deComponentNames); err != nil {
+			log.Fatalf("Failed to generate telemetry_components.go: %v", err)
+		}
+		fmt.Printf("✅ Generated %s\n", telemetryComponentsFile)
 		formatDirs = append(formatDirs, deOutDir)
 	}
 
@@ -2053,7 +2101,7 @@ func generateResourceFile(filename string, data ResourceData) error {
 		// VMS historically checked the collection URL only. DataEngine updates live on
 		// /{collection}/{guid}, so resolve the item path for that pack.
 		candidates := []string{updateURL}
-		if data.Pack == string(api.PackDataEngine) {
+		if isDataEngineFamilyPack(data.Pack) {
 			if itemPath := collectionItemURL(updateURL); itemPath != "" {
 				candidates = append([]string{itemPath}, candidates...)
 			}
@@ -2071,7 +2119,7 @@ func generateResourceFile(filename string, data ResourceData) error {
 	if hasDelete {
 		deleteURL := data.Resource.GetOperationsURL()
 		candidates := []string{deleteURL + "/", deleteURL}
-		if data.Pack == string(api.PackDataEngine) {
+		if isDataEngineFamilyPack(data.Pack) {
 			if itemPath := collectionItemURL(deleteURL); itemPath != "" {
 				candidates = append([]string{itemPath}, candidates...)
 			}
@@ -2163,8 +2211,23 @@ func generateResourceFile(filename string, data ResourceData) error {
 	return nil
 }
 
-// generateCommonComponentsFile generates common_components.go with all OpenAPI component schemas
-func generateCommonComponentsFile(filename string, pack api.Pack, packageName string) error {
+// componentSchemaNames returns the set of component schema names in pack.
+func componentSchemaNames(pack api.Pack) map[string]bool {
+	components, err := api.GetAllComponentSchemas(pack)
+	if err != nil {
+		return map[string]bool{}
+	}
+	names := make(map[string]bool, len(components))
+	for _, c := range components {
+		names[c.Name] = true
+	}
+	return names
+}
+
+// generateCommonComponentsFile generates common_components.go with all OpenAPI component schemas.
+// skipNames, when set, omits those component schema names (used so telemetry can share
+// provisioning's Component_* types from common.yaml without duplicate definitions).
+func generateCommonComponentsFile(filename string, pack api.Pack, packageName string, skipNames map[string]bool) error {
 	components, err := api.GetAllComponentSchemas(pack)
 	if err != nil {
 		return fmt.Errorf("failed to get component schemas: %w", err)
@@ -2185,7 +2248,14 @@ func generateCommonComponentsFile(filename string, pack api.Pack, packageName st
 
 	// Generate each component schema
 	registry := NewTypeRegistry()
+	// Telemetry schemas include recursive $refs (SpansTree); alias those to
+	// Component_* instead of inlining unbounded nested copies.
+	registry.PreferComponentRefs = pack == api.PackTelemetry
 	for _, component := range components {
+		if skipNames[component.Name] {
+			fmt.Printf("  ⏭️  Skipping component %s (already in sibling pack)\n", component.Name)
+			continue
+		}
 		// Skip if it's an ambiguous object or primitive
 		if isAmbiguousObject(component.Schema) {
 			continue
@@ -2790,7 +2860,7 @@ func generateSearchParamsFromParameters(params []*openapi3.Parameter, resourcePa
 			fmt.Printf("    ⏭️  Skipping excluded search param '%s'\n", name)
 			continue
 		}
-		if activePack == api.PackDataEngine && contains(excludeDataEngineSearchParams, name) {
+		if (activePack == api.PackDataEngine || activePack == api.PackTelemetry) && contains(excludeDataEngineSearchParams, name) {
 			fmt.Printf("    ⏭️  Skipping DataEngine iterator search param '%s'\n", name)
 			continue
 		}
@@ -3148,6 +3218,35 @@ func generateFieldsFromSchema(schema *openapi3.Schema, parentTypeName string, re
 			DocTag:      escapeQuotes(description),
 		}
 
+		// Prefer Component_* aliases for direct $refs to object schemas when
+		// enabled (telemetry pack). Breaks recursive graphs (SpansTree.children)
+		// and reuses Component_X. Primitive aliases (GUID, VastRN, …) stay as
+		// Go scalars — they are not emitted as Component_*.
+		if registry != nil && registry.PreferComponentRefs {
+			if componentName := api.IsDirectComponentReference(propRef); componentName != "" &&
+				propRef.Value != nil && !isPrimitive(propRef.Value) && !isAmbiguousObject(propRef.Value) {
+				goType := "Component_" + componentName
+				if usePointers {
+					goType = "*" + goType
+				}
+				field.Type = goType
+				fields = append(fields, field)
+				continue
+			}
+			if propRef.Value != nil && propRef.Value.Type != nil && len(*propRef.Value.Type) > 0 &&
+				(*propRef.Value.Type)[0] == "array" && propRef.Value.Items != nil {
+				if componentName := api.IsDirectComponentReference(propRef.Value.Items); componentName != "" &&
+					propRef.Value.Items.Value != nil &&
+					!isPrimitive(propRef.Value.Items.Value) &&
+					!isAmbiguousObject(propRef.Value.Items.Value) {
+					goType := "*[]Component_" + componentName
+					field.Type = goType
+					fields = append(fields, field)
+					continue
+				}
+			}
+		}
+
 		// Recursively determine Go type - pass false for isNestedArray since this is a top-level field
 		goType, err := getGoTypeFromOpenAPIRecursive(propRef.Value, parentTypeName+"_"+toCamelCase(propName), registry, usePointers, false, section)
 		if err != nil {
@@ -3228,15 +3327,18 @@ func getGoTypeFromOpenAPIRecursive(schema *openapi3.Schema, typeName string, reg
 				goType = "map[string]interface{}" // generic object type
 			}
 		} else {
-			// Object with defined properties - generate a nested struct
-			nestedFields, err := generateFieldsFromSchema(schema, typeName, registry, false, section)
-			if err != nil {
-				return "", fmt.Errorf("failed to generate nested fields: %w", err)
+			// Object with defined properties - generate a nested struct.
+			// Reserve the name first so recursive schemas (A → B → A) terminate.
+			if !registry.BeginType(typeName, section) {
+				goType = typeName
+			} else {
+				nestedFields, err := generateFieldsFromSchema(schema, typeName, registry, false, section)
+				if err != nil {
+					return "", fmt.Errorf("failed to generate nested fields: %w", err)
+				}
+				registry.RegisterType(typeName, nestedFields, section)
+				goType = typeName
 			}
-
-			// Register the nested type
-			registry.RegisterType(typeName, nestedFields, section)
-			goType = typeName
 		}
 	default:
 		goType = "interface{}" // fallback for unknown types

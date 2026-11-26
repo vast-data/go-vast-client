@@ -59,6 +59,16 @@ type UntypedRest struct {
 	Reports   *unde.Report
 	Dashboard *unde.Dashboard
 	Search    *unde.Search
+	// Telemetries-query (PackTelemetry).
+	// +apiexclude:extraMethod:GET=/telemetries/traces/
+	// +apiexclude:extraMethod:GET=/telemetries/logs/
+	// +apiexclude:extraMethod:GET=/telemetries/metrics/
+	// +apiexclude:extraMethod:GET=/telemetries/metrics/names/
+	// +apiexclude:extraMethod:GET=/telemetries/span-logs/
+	Telemetry *unde.Telemetry
+	Traces    *unde.Trace
+	Logs      *unde.Log
+	Metrics   *unde.Metric
 }
 
 var _ core.VastRest = (*UntypedRest)(nil)
@@ -110,6 +120,10 @@ func NewUntyped(session core.RESTSession, ctx context.Context) *UntypedRest {
 	// No /dashboard collection. The stats routes are extra methods.
 	de.Dashboard = core.NewUntypedResource[unde.Dashboard](de, "dashboard")
 	de.Search = core.NewUntypedResource[unde.Search](de, "search", L)
+	de.Telemetry = core.NewUntypedResource[unde.Telemetry](de, "telemetries")
+	de.Traces = core.NewUntypedResource[unde.Trace](de, "telemetries/traces", L)
+	de.Logs = core.NewUntypedResource[unde.Log](de, "telemetries/logs", L)
+	de.Metrics = core.NewUntypedResource[unde.Metric](de, "telemetries/metrics", L)
 
 	return de
 }

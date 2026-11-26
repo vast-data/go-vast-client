@@ -194,9 +194,14 @@ func (f *WidgetFactory) RegisterWidget(widget common.Widget) {
 	}
 }
 
-// openAPIPackForResource selects PackDataEngine for serverless (DataEngine) resources.
+// openAPIPackForResource selects PackDataEngine for serverless (DataEngine) resources,
+// or PackTelemetry for telemetries-query paths under the same DataEngine rest.
 func openAPIPackForResource(resource core.VastResourceAPIWithContext) openapi_schema.Pack {
 	if resource != nil && resource.GetApiRoot() == "serverless" {
+		path := strings.Trim(resource.GetResourcePath(), "/")
+		if path == "telemetries" || strings.HasPrefix(path, "telemetries/") {
+			return openapi_schema.PackTelemetry
+		}
 		return openapi_schema.PackDataEngine
 	}
 	return openapi_schema.PackVMS

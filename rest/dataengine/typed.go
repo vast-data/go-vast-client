@@ -33,6 +33,10 @@ type TypedRest struct {
 	Reports                       *tde.Report
 	Dashboard                     *tde.Dashboard
 	Search                        *tde.Search
+	Telemetry                     *tde.Telemetry
+	Traces                        *tde.Trace
+	Logs                          *tde.Log
+	Metrics                       *tde.Metric
 }
 
 var _ core.VastRest = (*TypedRest)(nil)
@@ -65,6 +69,10 @@ func NewTyped(untyped *UntypedRest) *TypedRest {
 	rest.Reports = core.NewTypedResource[tde.Report](rest.Untyped)
 	rest.Dashboard = core.NewTypedResource[tde.Dashboard](rest.Untyped)
 	rest.Search = core.NewTypedResource[tde.Search](rest.Untyped)
+	rest.Telemetry = core.NewTypedResource[tde.Telemetry](rest.Untyped)
+	rest.Traces = core.NewTypedResource[tde.Trace](rest.Untyped)
+	rest.Logs = core.NewTypedResource[tde.Log](rest.Untyped)
+	rest.Metrics = core.NewTypedResource[tde.Metric](rest.Untyped)
 	return rest
 }
 

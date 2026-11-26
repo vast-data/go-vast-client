@@ -26,6 +26,7 @@ type (
 //   - "completed" / "success" → returns the task Record with AsyncResult.Success=true.
 //   - "failed" / "error" / "cancelled" / "canceled" → failure, AsyncResult.Success=false.
 //   - any other state (running, pending, …) → continues polling with exponential backoff.
+//
 // Transient network errors while polling are retried until timeout.
 //
 // Parameters:

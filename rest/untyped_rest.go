@@ -124,12 +124,12 @@ type UntypedVMSRest struct {
 	Tenants                  *untyped.Tenant
 	// Collection-level create/modify are not standard /{id}/ CRUD; keep as extras.
 	// +apiall:extraMethod:POST|PATCH=/topics/
-	Topics                   *untyped.Topic
-	Users                    *untyped.User
-	UserQuotas               *untyped.UserQuota
-	VastAuditLogs            *untyped.VastAuditLog
-	VastDb                   *untyped.VastDb
-	Versions                 *untyped.Version
+	Topics        *untyped.Topic
+	Users         *untyped.User
+	UserQuotas    *untyped.UserQuota
+	VastAuditLogs *untyped.VastAuditLog
+	VastDb        *untyped.VastDb
+	Versions      *untyped.Version
 	// +apiall:emptyResponse:PATCH=/views/{id}/legal_hold/
 	Views               *untyped.View
 	ViewPolicies        *untyped.ViewPolicy

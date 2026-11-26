@@ -541,7 +541,7 @@ func TestGetOpenApiComponentSchema_WithSlashRef(t *testing.T) {
 		t.Skip("no component schemas")
 	}
 	for name := range doc.Components.Schemas {
-		ref, err := GetOpenApiComponentSchema(PackVMS, "components/schemas/" + name)
+		ref, err := GetOpenApiComponentSchema(PackVMS, "components/schemas/"+name)
 		if err != nil {
 			t.Fatalf("GetOpenApiComponentSchema: %v", err)
 		}

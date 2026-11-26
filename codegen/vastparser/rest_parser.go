@@ -18,7 +18,7 @@ type RestResourceConfig struct {
 	Name                  string                   // Type name (e.g., "Alarm")
 	ResourcePath          string                   // API path (e.g., "alarms")
 	Operations            string                   // CRUD string (e.g., "RUD")
-	Pack                  string                   // OpenAPI pack: "vms" (default) or "dataengine"
+	Pack                  string                   // OpenAPI pack: "vms", "dataengine", or "telemetry" (telemetry is DataEngine's second swagger; codegen treats it as dataengine)
 	ExtraMethods          []apibuilder.ExtraMethod // Extra methods (manual +apiall: + auto-discovered)
 	ExcludeMethods        []apibuilder.ExtraMethod // Exclusions from +apiexclude:extraMethod: annotations
 	EmptyResponseMethods  []apibuilder.ExtraMethod // +apiall:emptyResponse: — allow empty typed *_Model
@@ -124,20 +124,27 @@ func (p *RestParser) ParseRestFile(filename string) error {
 		// Convert CRUD flags to operations string
 		opsString := strings.Join(operations, "")
 
+		// Telemetry query resources live on the DataEngine rest facade but use
+		// PackTelemetry (paths under telemetries/...).
+		resourcePack := pack
+		if pack == string(api.PackDataEngine) && isTelemetryResourcePath(resourcePath) {
+			resourcePack = string(api.PackTelemetry)
+		}
+
 		// Check if config already exists (from field markers parsing)
 		if existingConfig, exists := p.resourceConfigs[typeName]; exists {
 			// Merge: keep ExtraMethods, update Name/ResourcePath/Operations/Pack
 			existingConfig.Name = typeName
 			existingConfig.ResourcePath = resourcePath
 			existingConfig.Operations = opsString
-			existingConfig.Pack = pack
+			existingConfig.Pack = resourcePack
 		} else {
 			// Create new configuration
 			p.resourceConfigs[typeName] = &RestResourceConfig{
 				Name:         typeName,
 				ResourcePath: resourcePath,
 				Operations:   opsString,
-				Pack:         pack,
+				Pack:         resourcePack,
 				ExtraMethods: []apibuilder.ExtraMethod{},
 			}
 		}
@@ -156,6 +163,13 @@ func packForRestFile(filename string) string {
 		return string(api.PackDataEngine)
 	}
 	return string(api.PackVMS)
+}
+
+// isTelemetryResourcePath reports whether a DataEngine resource path belongs to
+// the telemetries-query gateway segment (PackTelemetry).
+func isTelemetryResourcePath(resourcePath string) bool {
+	p := strings.Trim(resourcePath, "/")
+	return p == "telemetries" || strings.HasPrefix(p, "telemetries/")
 }
 
 // isNewUntypedResourceCall reports whether expr is newUntypedResource or core.NewUntypedResource.
@@ -188,6 +202,10 @@ func (p *RestParser) AutoDiscoverExtraMethods() error {
 	if err != nil {
 		return fmt.Errorf("failed to load DataEngine OpenAPI paths for extra-method auto-discovery: %w", err)
 	}
+	telemetryPaths, err := api.GetAllPaths(api.PackTelemetry)
+	if err != nil {
+		return fmt.Errorf("failed to load Telemetry OpenAPI paths for extra-method auto-discovery: %w", err)
+	}
 
 	for _, config := range p.resourceConfigs {
 		if config.ResourcePath == "" {
@@ -195,8 +213,11 @@ func (p *RestParser) AutoDiscoverExtraMethods() error {
 		}
 
 		allPaths := vmsPaths
-		if config.Pack == string(api.PackDataEngine) {
+		switch config.Pack {
+		case string(api.PackDataEngine):
 			allPaths = dePaths
+		case string(api.PackTelemetry):
+			allPaths = telemetryPaths
 		}
 
 		collectionPath := config.ResourcePath // e.g. "activedirectory" or "triggers/schedule"

@@ -16,7 +16,7 @@ OpenAPI 3.x:
 
 Usage:
     python convert_swagger.py path/to/swagger.yaml
-    python convert_swagger.py path/to/openapi3.yaml --pack-name dataengine
+    python convert_swagger.py path/to/openapi3.yaml --pack-name dataengine --dest-dir ../openapi_schema/packs
     python convert_swagger.py path/to/swagger.yaml --output-dir /custom/output --debug
 """
 
@@ -50,12 +50,14 @@ class SwaggerConverter:
         debug=False,
         auto_fix=True,
         pack_name="api",
+        path_prefix="",
     ):
         self.input_file = Path(input_file)
         self.output_dir = Path(output_dir)
         self.debug = debug
         self.auto_fix = auto_fix
         self.pack_name = pack_name
+        self.path_prefix = (path_prefix or "").strip().strip("/")
         self.fixes_applied = []
         self.warnings = []
 
@@ -412,6 +414,12 @@ class SwaggerConverter:
             env["INPUT_PATH"] = str(self.input_file)
             env["OUTPUT_DIR"] = str(self.output_dir)
             env["OUTPUT_TAR"] = f"{self.pack_name}.tar.gz"
+            if self.path_prefix:
+                env["PATH_PREFIX"] = self.path_prefix
+                self.log(
+                    f"Applying PATH_PREFIX=/{self.path_prefix} to OpenAPI paths",
+                    "info",
+                )
 
             result = subprocess.run(
                 ["go", "run", str(go_script)],
@@ -505,13 +513,13 @@ class SwaggerConverter:
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Pack Swagger 2.0 or OpenAPI 3.x into openapi_schema/*.tar.gz",
+        description="Pack Swagger 2.0 or OpenAPI 3.x into openapi_schema/packs/*.tar.gz",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  %(prog)s swagger.yaml
-  %(prog)s swagger.yaml --output-dir /tmp/output
-  %(prog)s provisioning.yaml --pack-name dataengine
+  %(prog)s swagger.yaml --dest-dir ../openapi_schema/packs
+  %(prog)s swagger.yaml --output-dir /tmp/output --dest-dir ../openapi_schema/packs
+  %(prog)s provisioning.yaml --pack-name dataengine --dest-dir ../openapi_schema/packs
   %(prog)s swagger.yaml --debug --no-auto-fix
         """,
     )
@@ -531,7 +539,14 @@ Examples:
         "--pack-name",
         default="api",
         help="Tarball basename without extension (default: api → api.tar.gz; "
-        "use dataengine → dataengine.tar.gz)",
+        "use dataengine → dataengine.tar.gz). Dest dir should be "
+        "openapi_schema/packs for embed.FS.",
+    )
+    parser.add_argument(
+        "--path-prefix",
+        default="",
+        help="Optional OpenAPI path prefix (e.g. telemetries → /traces becomes "
+        "/telemetries/traces). Used for gateway-aligned packs.",
     )
     parser.add_argument(
         "--debug",
@@ -561,6 +576,7 @@ Examples:
         debug=args.debug,
         auto_fix=not args.no_auto_fix,
         pack_name=pack_name,
+        path_prefix=args.path_prefix,
     )
 
     success = converter.convert(args.dest_dir)

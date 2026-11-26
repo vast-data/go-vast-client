@@ -40,22 +40,22 @@ type mockVastResourceAPI struct {
 	getFunc     func(ctx context.Context, params Params) (Record, error)
 }
 
-func (m *mockVastResourceAPI) Session() RESTSession                           { return nil }
-func (m *mockVastResourceAPI) GetResourceType() string                        { return VTaskKey }
-func (m *mockVastResourceAPI) GetResourcePath() string                        { return "/vtasks/" }
-func (m *mockVastResourceAPI) GetApiRoot() string                             { return "" }
-func (m *mockVastResourceAPI) List(Params) (RecordSet, error)                 { return nil, nil }
-func (m *mockVastResourceAPI) Create(...Params) (Record, error)               { return nil, nil }
-func (m *mockVastResourceAPI) Update(any, ...Params) (Record, error)          { return nil, nil }
-func (m *mockVastResourceAPI) Delete(Params, ...Params) (Record, error)          { return nil, nil }
+func (m *mockVastResourceAPI) Session() RESTSession                      { return nil }
+func (m *mockVastResourceAPI) GetResourceType() string                   { return VTaskKey }
+func (m *mockVastResourceAPI) GetResourcePath() string                   { return "/vtasks/" }
+func (m *mockVastResourceAPI) GetApiRoot() string                        { return "" }
+func (m *mockVastResourceAPI) List(Params) (RecordSet, error)            { return nil, nil }
+func (m *mockVastResourceAPI) Create(...Params) (Record, error)          { return nil, nil }
+func (m *mockVastResourceAPI) Update(any, ...Params) (Record, error)     { return nil, nil }
+func (m *mockVastResourceAPI) Delete(Params, ...Params) (Record, error)  { return nil, nil }
 func (m *mockVastResourceAPI) DeleteById(any, ...Params) (Record, error) { return nil, nil }
-func (m *mockVastResourceAPI) Ensure(Params, ...Params) (Record, error)       { return nil, nil }
-func (m *mockVastResourceAPI) Get(Params) (Record, error)                     { return nil, nil }
-func (m *mockVastResourceAPI) GetById(any, ...Params) (Record, error)         { return nil, nil }
-func (m *mockVastResourceAPI) Exists(Params) (bool, error)                    { return false, nil }
-func (m *mockVastResourceAPI) MustExists(Params) bool                         { return false }
-func (m *mockVastResourceAPI) GetIterator(Params, int) Iterator               { return nil }
-func (m *mockVastResourceAPI) Lock(...any) func()                             { return func() {} }
+func (m *mockVastResourceAPI) Ensure(Params, ...Params) (Record, error)  { return nil, nil }
+func (m *mockVastResourceAPI) Get(Params) (Record, error)                { return nil, nil }
+func (m *mockVastResourceAPI) GetById(any, ...Params) (Record, error)    { return nil, nil }
+func (m *mockVastResourceAPI) Exists(Params) (bool, error)               { return false, nil }
+func (m *mockVastResourceAPI) MustExists(Params) bool                    { return false }
+func (m *mockVastResourceAPI) GetIterator(Params, int) Iterator          { return nil }
+func (m *mockVastResourceAPI) Lock(...any) func()                        { return func() {} }
 
 func (m *mockVastResourceAPI) ListWithContext(context.Context, Params) (RecordSet, error) {
 	return nil, nil
