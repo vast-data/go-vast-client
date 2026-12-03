@@ -112,7 +112,10 @@ func NewVMSSession(config *VMSConfig) (*VMSSession, error) {
 	//Create a new session object
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = &tls.Config{
-		InsecureSkipVerify: !config.SslVerify, // #nosec G402 -- public SslVerify API; default verify-on. nosemgrep: go.lang.security.audit.crypto.insecure-skip-verify
+		// SslVerify is a plain bool, so its zero value (false) DISABLES certificate
+		// verification. This is the documented default (docs/configuration.md) to support
+		// VMS clusters with self-signed certs; callers must set SslVerify: true to verify.
+		InsecureSkipVerify: !config.SslVerify, // #nosec G402 -- opt-in via SslVerify; default is verify-OFF (see above). nosemgrep: go.lang.security.audit.crypto.insecure-skip-verify
 		MinVersion:         tls.VersionTLS12,
 	}
 	transport.MaxConnsPerHost = config.MaxConnections
