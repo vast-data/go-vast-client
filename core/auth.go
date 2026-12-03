@@ -320,7 +320,9 @@ func (auth *JWTAuthenticator) authorize() error {
 	// Now make HTTP calls without holding the lock
 	tr := &http.Transport{
 		TLSClientConfig: &tls.Config{
-			InsecureSkipVerify: !auth.SslVerify, // #nosec G402 -- public SslVerify API; default verify-on. nosemgrep: go.lang.security.audit.crypto.insecure-skip-verify
+			// Mirrors VMSConfig.SslVerify: zero value (false) DISABLES certificate verification.
+			// Credentials are sent over this connection, so callers should set SslVerify: true.
+			InsecureSkipVerify: !auth.SslVerify, // #nosec G402 -- opt-in via SslVerify; default is verify-OFF (see above). nosemgrep: go.lang.security.audit.crypto.insecure-skip-verify
 			MinVersion:         tls.VersionTLS12,
 		},
 	}
