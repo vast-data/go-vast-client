@@ -23,13 +23,15 @@ type VMSConfig struct {
 	// instead of sending X-Tenant-Name on /api/token/. VMS treats path and header as equivalent
 	// at login.
 	UseTenantTokenPath bool
-	SslVerify          bool           // Whether to verify SSL certificates.
-	RespectProxy       bool           // Whether to respect proxy environment variables (HTTP_PROXY, HTTPS_PROXY, NO_PROXY).
-	Timeout            *time.Duration // HTTP client timeout. If nil, a default is applied by validators.
-	MaxConnections     int            // Maximum number of concurrent HTTP connections.
-	UserAgent          string         // Optional custom User-Agent header to use in HTTP requests. If empty, a default may be applied.
-	ApiVersion         string         // Optional API version
-	PageSize           int            // Default page size for iterators
+	// SslVerify enables TLS certificate verification. Defaults to false (verification OFF);
+	// set to true in production to protect credentials against interception.
+	SslVerify      bool
+	RespectProxy   bool           // Whether to respect proxy environment variables (HTTP_PROXY, HTTPS_PROXY, NO_PROXY).
+	Timeout        *time.Duration // HTTP client timeout. If nil, a default is applied by validators.
+	MaxConnections int            // Maximum number of concurrent HTTP connections.
+	UserAgent      string         // Optional custom User-Agent header to use in HTTP requests. If empty, a default may be applied.
+	ApiVersion     string         // Optional API version
+	PageSize       int            // Default page size for iterators
 	// Context is an optional external context for controlling HTTP request lifecycle.
 	// When provided, it will be used as the parent context for all HTTP requests made by the client.
 	Context context.Context
