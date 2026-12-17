@@ -1,10 +1,10 @@
 module github.com/vast-data/go-vast-client
 
-go 1.25.0
+go 1.26
 
 require (
 	github.com/bndr/gotabulate v1.1.2
-	github.com/getkin/kin-openapi v0.153.0
+	github.com/getkin/kin-openapi v0.154.0
 	github.com/hashicorp/go-version v1.9.0
 )
 
