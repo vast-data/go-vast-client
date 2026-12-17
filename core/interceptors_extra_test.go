@@ -86,7 +86,7 @@ func TestDoRequestWithRetries_ReauthorizesOnUnauthorized(t *testing.T) {
 		Port:           port,
 		Username:       "admin",
 		Password:       "password",
-		SslVerify:      false,
+		SslVerify:      &sslVerifyOff,
 		Timeout:        &timeout,
 		MaxConnections: 5,
 		ApiVersion:     "latest",

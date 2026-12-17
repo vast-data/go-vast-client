@@ -23,7 +23,7 @@ import (
 )
 
 // VipPoolForwarding is an extra widget for establishing a VPN connection
-// that forwards one or more IPs, a VIP pool, or both (merged) via SSH.
+// that forwards one or more IPs, one or more VIP pools, or both (merged) via SSH.
 type VipPoolForwarding struct {
 	*BaseWidget
 
@@ -45,11 +45,11 @@ type VipPoolForwarding struct {
 	cancel              context.CancelFunc
 	lastStatus          string
 	lastError           error
-	targetsReady        bool // True after IPs / VIP pool have been resolved from the form
+	targetsReady        bool // True after IPs / VIP pools have been resolved from the form
 
 	// Connection details
-	vipPoolName    string // Name of the VIP pool to connect to (optional)
-	targetIP       string // Comma-separated display string of user-specified IPs
+	vipPoolNames   []string // VIP pool names to connect to (optional)
+	targetIP       string   // Comma-separated display string of user-specified IPs
 	remoteHost     string
 	remoteUser     string
 	remotePassword string
@@ -147,7 +147,7 @@ func (*VipPoolForwarding) GetSummary() string {
 func (*VipPoolForwarding) GetAllowedExtraNavigatorModes() []common.ExtraNavigatorMode {
 	return []common.ExtraNavigatorMode{
 		common.ExtraNavigatorModeList,    // Select SSH connection
-		common.ExtraNavigatorModeCreate,  // IPs and/or VIP pool name form
+		common.ExtraNavigatorModeCreate,  // IPs and/or VIP pool names form
 		common.ExtraNavigatorModeDetails, // View connection logs
 		common.ExtraNavigatorModePrompt,  // Connect confirmation
 		// ExtraNavigatorModeDelete is intentionally excluded (not applicable)
@@ -169,7 +169,7 @@ func (w *VipPoolForwarding) GetDetailsKeyBindings() []common.KeyBinding {
 
 // InitialExtraMode returns the initial mode for this extra widget
 func (*VipPoolForwarding) InitialExtraMode() common.ExtraNavigatorMode {
-	// Start with Create mode to ask for IPs and/or VIP pool name first
+	// Start with Create mode to ask for IPs and/or VIP pool names first
 	return common.ExtraNavigatorModeCreate
 }
 
@@ -184,11 +184,10 @@ func (w *VipPoolForwarding) GetInputs() (common.Inputs, error) {
 		w.auxlog.Printf("Warning: failed to load last used VPN targets: %v", err)
 	}
 
-	var defaultIPs []string
-	defaultVipPool := ""
+	var defaultIPs, defaultVipPools []string
 	if lastUsed != nil {
-		defaultIPs = parseLastUsedIPs(lastUsed.LastIP)
-		defaultVipPool = lastUsed.LastVipPoolName
+		defaultIPs = parseLastUsedList(lastUsed.LastIP)
+		defaultVipPools = mustParseJSONStringArray(lastUsed.LastVipPoolName)
 	}
 
 	inputs.NewPrimitivesArrayInput(
@@ -197,7 +196,12 @@ func (w *VipPoolForwarding) GetInputs() (common.Inputs, error) {
 		false,
 		defaultIPs,
 	)
-	inputs.NewTextInput("vip_pool_name", "Enter VIP pool name (e.g., protocols-pool)", false, defaultVipPool)
+	inputs.NewPrimitivesArrayInput(
+		"vip_pool_name",
+		"Type VIP pool name and press , to add more (e.g. protocols-pool)",
+		false,
+		defaultVipPools,
+	)
 
 	return inputs, nil
 }
@@ -205,6 +209,11 @@ func (w *VipPoolForwarding) GetInputs() (common.Inputs, error) {
 // ViewCreateForm displays the create form
 func (w *VipPoolForwarding) ViewCreateForm() string {
 	return w.viewCreateForm()
+}
+
+// vipPoolsDisplay returns a comma-separated display string for selected VIP pools.
+func (w *VipPoolForwarding) vipPoolsDisplay() string {
+	return strings.Join(w.vipPoolNames, ", ")
 }
 
 // ViewPrompt displays the IP / VIP pool forwarding connection prompt
@@ -216,32 +225,37 @@ func (w *VipPoolForwarding) ViewPrompt() string {
 	sshHost := selectedRowData.GetStringMust("ssh_host")
 	sshUser := selectedRowData.GetStringMust("ssh_user_name")
 
-	hasVip := w.vipPoolName != ""
+	vipPoolsLabel := w.vipPoolsDisplay()
+	hasVip := len(w.vipPoolNames) > 0
 	hasIPs := w.targetIP != ""
 
 	var promptMsg, promptTitle string
 	switch {
 	case hasVip && hasIPs:
-		promptTitle = fmt.Sprintf("Connect to VIP Pool + IPs: %s", w.vipPoolName)
+		promptTitle = fmt.Sprintf("Connect to VIP Pool(s) + IPs: %s", vipPoolsLabel)
 		promptMsg = fmt.Sprintf(
 			"Deploy and connect via %s (%s@%s)?\n\n"+
 				"This will:\n"+
 				"  • Deploy VPN server via SSH\n"+
-				"  • Fetch IPs from VIP pool '%s'\n"+
+				"  • Fetch IPs from VIP pool(s): %s\n"+
 				"  • Merge with specified IPs: %s\n"+
 				"  • Route %d addresses through VPN tunnel",
-			sshName, sshUser, sshHost, w.vipPoolName, w.targetIP, len(w.privateIPs),
+			sshName, sshUser, sshHost, vipPoolsLabel, w.targetIP, len(w.privateIPs),
 		)
 	case hasVip:
-		promptTitle = fmt.Sprintf("Connect to VIP Pool: %s", w.vipPoolName)
+		poolWord := "VIP Pool"
+		if len(w.vipPoolNames) > 1 {
+			poolWord = fmt.Sprintf("%d VIP Pools", len(w.vipPoolNames))
+		}
+		promptTitle = fmt.Sprintf("Connect to %s: %s", poolWord, vipPoolsLabel)
 		promptMsg = fmt.Sprintf(
-			"Deploy and connect to VIP Pool '%s' via %s (%s@%s)?\n\n"+
+			"Deploy and connect to %s via %s (%s@%s)?\n\n"+
 				"This will:\n"+
 				"  • Deploy VPN server via SSH\n"+
-				"  • Fetch IPs from VIP pool '%s'\n"+
+				"  • Fetch IPs from VIP pool(s): %s\n"+
 				"  • Route VIP pool IPs through VPN tunnel\n"+
 				"  • Allow access to VIP pool resources",
-			w.vipPoolName, sshName, sshUser, sshHost, w.vipPoolName,
+			vipPoolsLabel, sshName, sshUser, sshHost, vipPoolsLabel,
 		)
 	default:
 		ipCount := len(w.privateIPs)
@@ -267,10 +281,15 @@ func (w *VipPoolForwarding) ViewPrompt() string {
 	return w.PromptAdapter.PromptDo(promptMsg, promptTitle, width, height)
 }
 
-// fetchVipPoolIPs fetches all VIP pool IPs from the VAST REST API.
-// This is a potentially long-running operation and should be called in a background goroutine.
+// fetchVipPoolIPs fetches VIP IPs for every selected VIP pool from the VAST REST API
+// and returns the merged, de-duplicated set. This is potentially long-running and should
+// be called in a background goroutine.
 func (w *VipPoolForwarding) fetchVipPoolIPs() ([]netip.Addr, error) {
-	w.auxlog.Printf("Fetching VIP pool IPs for pool '%s'", w.vipPoolName)
+	if len(w.vipPoolNames) == 0 {
+		return nil, fmt.Errorf("no VIP pools specified")
+	}
+
+	w.auxlog.Printf("Fetching VIP pool IPs for pools %v", w.vipPoolNames)
 
 	// Get active profile from database
 	activeProfile, err := w.db.GetActiveProfile()
@@ -287,37 +306,38 @@ func (w *VipPoolForwarding) fetchVipPoolIPs() ([]netip.Addr, error) {
 		return nil, fmt.Errorf("failed to create REST client: %w", err)
 	}
 
-	w.auxlog.Printf("Fetching IPs from VIP pool '%s'", w.vipPoolName)
+	var allIPs []netip.Addr
+	for _, poolName := range w.vipPoolNames {
+		w.auxlog.Printf("Fetching IPs from VIP pool '%s'", poolName)
 
-	// Fetch all IPs from the VIP pool
-	ipStrings, err := rest.VipPools.IpRangeFor(w.vipPoolName)
-	if err != nil {
-		return nil, fmt.Errorf("failed to fetch IPs from VIP pool '%s': %w", w.vipPoolName, err)
-	}
-
-	if len(ipStrings) == 0 {
-		return nil, fmt.Errorf("VIP pool '%s' has no IPs", w.vipPoolName)
-	}
-
-	w.auxlog.Printf("Fetched %d IPs from VIP pool", len(ipStrings))
-
-	// Parse IP strings to netip.Addr
-	parsed := make([]netip.Addr, 0, len(ipStrings))
-	for _, ipStr := range ipStrings {
-		ip, err := netip.ParseAddr(ipStr)
+		ipStrings, err := rest.VipPools.IpRangeFor(poolName)
 		if err != nil {
-			w.auxlog.Printf("Warning: Failed to parse IP %s: %v", ipStr, err)
-			continue
+			return nil, fmt.Errorf("failed to fetch IPs from VIP pool '%s': %w", poolName, err)
 		}
-		parsed = append(parsed, ip)
+		if len(ipStrings) == 0 {
+			return nil, fmt.Errorf("VIP pool '%s' has no IPs", poolName)
+		}
+
+		w.auxlog.Printf("Fetched %d IPs from VIP pool '%s'", len(ipStrings), poolName)
+
+		parsed := make([]netip.Addr, 0, len(ipStrings))
+		for _, ipStr := range ipStrings {
+			ip, err := netip.ParseAddr(ipStr)
+			if err != nil {
+				w.auxlog.Printf("Warning: Failed to parse IP %s: %v", ipStr, err)
+				continue
+			}
+			parsed = append(parsed, ip)
+		}
+		if len(parsed) == 0 {
+			return nil, fmt.Errorf("failed to parse any valid IPs from VIP pool '%s'", poolName)
+		}
+		allIPs = append(allIPs, parsed...)
 	}
 
-	if len(parsed) == 0 {
-		return nil, fmt.Errorf("failed to parse any valid IPs from VIP pool '%s'", w.vipPoolName)
-	}
-
-	w.auxlog.Printf("Successfully parsed %d IPs from VIP pool '%s'", len(parsed), w.vipPoolName)
-	return parsed, nil
+	merged := mergeIPs(allIPs)
+	w.auxlog.Printf("Successfully parsed %d IPs from %d VIP pool(s)", len(merged), len(w.vipPoolNames))
+	return merged, nil
 }
 
 // verifyIPReachability verifies that at least one random IP is reachable via SSH ping.
@@ -435,22 +455,26 @@ func (w *VipPoolForwarding) getSudoPassword() error {
 func (w *VipPoolForwarding) CreateFromInputs(inputs common.Inputs) (tea.Cmd, error) {
 	w.auxlog.Printf("DEBUG CreateFromInputs: called, needingSudoPassword=%v", w.needingSudoPassword)
 
-	// Step 1: Resolve targets from the form (IPs, VIP pool, or both).
+	// Step 1: Resolve targets from the form (IPs, VIP pools, or both).
 	if !w.targetsReady && !w.needingSudoPassword {
-		w.auxlog.Printf("DEBUG CreateFromInputs: extracting IPs and VIP pool name from inputs")
+		w.auxlog.Printf("DEBUG CreateFromInputs: extracting IPs and VIP pool names from inputs")
 
 		var ipStrings []string
 		if field := inputs.Field("ip_address"); field != nil {
 			ipStrings = field.List()
 		}
 
-		vipPoolName := ""
+		var vipPoolNames []string
 		if field := inputs.Field("vip_pool_name"); field != nil {
-			vipPoolName = strings.TrimSpace(field.Value())
+			for _, name := range field.List() {
+				if trimmed := strings.TrimSpace(name); trimmed != "" {
+					vipPoolNames = append(vipPoolNames, trimmed)
+				}
+			}
 		}
 
-		if len(ipStrings) == 0 && vipPoolName == "" {
-			return nil, fmt.Errorf("specify at least one IP address or a VIP pool name")
+		if len(ipStrings) == 0 && len(vipPoolNames) == 0 {
+			return nil, fmt.Errorf("specify at least one IP address or VIP pool name")
 		}
 
 		manualIPs := make([]netip.Addr, 0, len(ipStrings))
@@ -468,23 +492,25 @@ func (w *VipPoolForwarding) CreateFromInputs(inputs common.Inputs) (tea.Cmd, err
 				w.auxlog.Printf("Warning: failed to save last used IPs: %v", err)
 			}
 		}
-		if err := w.db.SaveVpnLastUsedVipPool(vipPoolName); err != nil {
-			w.auxlog.Printf("Warning: failed to save last used VIP pool name: %v", err)
+		if raw, err := json.Marshal(vipPoolNames); err == nil {
+			if err := w.db.SaveVpnLastUsedVipPool(string(raw)); err != nil {
+				w.auxlog.Printf("Warning: failed to save last used VIP pool names: %v", err)
+			}
 		}
 
 		w.targetIP = strings.Join(ipStrings, ", ")
-		w.vipPoolName = vipPoolName
-		w.auxlog.Printf("Targets: ips=%q vip_pool=%q", w.targetIP, w.vipPoolName)
+		w.vipPoolNames = vipPoolNames
+		w.auxlog.Printf("Targets: ips=%q vip_pools=%v", w.targetIP, w.vipPoolNames)
 
 		// IPs only: no VIP pool lookup or ping — go straight to confirmation.
-		if vipPoolName == "" {
+		if len(vipPoolNames) == 0 {
 			w.privateIPs = mergeIPs(manualIPs)
 			w.targetsReady = true
 			w.SetExtraMode(common.ExtraNavigatorModePrompt)
 			return nil, nil
 		}
 
-		// VIP pool (optionally merged with manual IPs): fetch + ping, then confirm.
+		// VIP pool(s) (optionally merged with manual IPs): fetch + ping, then confirm.
 		selectedRowData := w.selectedRowData
 		sshConnID, err := selectedRowData.GetIntID()
 		if err != nil {
@@ -521,7 +547,7 @@ func (w *VipPoolForwarding) CreateFromInputs(inputs common.Inputs) (tea.Cmd, err
 
 			w.privateIPs = mergeIPs(manualIPs, poolIPs)
 			w.targetsReady = true
-			w.auxlog.Printf("Resolved %d IPs to forward (manual=%d, vip_pool=%d)", len(w.privateIPs), len(manualIPs), len(poolIPs))
+			w.auxlog.Printf("Resolved %d IPs to forward (manual=%d, vip_pools=%d)", len(w.privateIPs), len(manualIPs), len(poolIPs))
 			w.SetExtraMode(common.ExtraNavigatorModePrompt)
 			return nil
 		}), nil
@@ -1250,32 +1276,46 @@ func (w *VipPoolForwarding) sendError(err error) {
 
 // resetTargets clears resolved forwarding targets so the user can retry the form.
 func (w *VipPoolForwarding) resetTargets() {
-	w.vipPoolName = ""
+	w.vipPoolNames = nil
 	w.targetIP = ""
 	w.privateIPs = []netip.Addr{}
 	w.targetsReady = false
 }
 
-// parseLastUsedIPs decodes LastIP from the DB. It accepts a JSON array
-// (e.g. ["10.0.0.1","10.0.0.2"]) or a legacy comma-separated string.
-func parseLastUsedIPs(raw string) []string {
+// parseLastUsedList decodes a last-used DB value. It accepts a JSON array
+// (e.g. ["a","b"]), a legacy comma-separated string, or a single bare value.
+func parseLastUsedList(raw string) []string {
 	val := strings.TrimSpace(raw)
 	if val == "" || val == "null" || val == "[]" {
 		return nil
 	}
 	if strings.HasPrefix(val, "[") {
-		var ips []string
-		if err := json.Unmarshal([]byte(val), &ips); err == nil {
-			return ips
+		var items []string
+		if err := json.Unmarshal([]byte(val), &items); err == nil {
+			return items
 		}
 	}
-	var ips []string
+	var items []string
 	for _, part := range strings.Split(val, ",") {
 		if trimmed := strings.TrimSpace(part); trimmed != "" {
-			ips = append(ips, trimmed)
+			items = append(items, trimmed)
 		}
 	}
-	return ips
+	return items
+}
+
+// mustParseJSONStringArray decodes a DB value that must be a JSON string array
+// (e.g. ["pool-a","pool-b"]). Empty/unset values yield nil; any other format panics.
+func mustParseJSONStringArray(raw string) []string {
+	val := strings.TrimSpace(raw)
+	if val == "" || val == "null" || val == "[]" {
+		return nil
+	}
+	var items []string
+	if err := json.Unmarshal([]byte(val), &items); err != nil {
+		panic(fmt.Sprintf("vpn last-used value must be a JSON string array, got %q: %v", raw, err))
+	}
+	return items
 }
 
 // mergeIPs concatenates IP sets and drops duplicates while preserving order.

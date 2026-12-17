@@ -77,7 +77,7 @@ func newJWTTestSession(t *testing.T, server *httptest.Server) *VMSSession {
 		Port:           port,
 		Username:       "user-" + t.Name(),
 		Password:       "pass",
-		SslVerify:      false,
+		SslVerify:      &sslVerifyOff,
 		Timeout:        &timeout,
 		MaxConnections: 50,
 		ApiVersion:     "latest",
@@ -554,7 +554,7 @@ func TestRejected_StaticCredentialsRetryBounded(t *testing.T) {
 			defer server.Close()
 			host, port := parseTestServerAddress(server.Listener.Addr().String())
 			timeout := time.Minute
-			cfg := &VMSConfig{Host: host, Port: port, SslVerify: false, Timeout: &timeout,
+			cfg := &VMSConfig{Host: host, Port: port, SslVerify: &sslVerifyOff, Timeout: &timeout,
 				MaxConnections: 5, ApiVersion: "latest"}
 			if name == "api-token" {
 				cfg.ApiToken = "static-" + t.Name()

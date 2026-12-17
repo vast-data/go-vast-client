@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## 0.171.0
+
+BREAKING CHANGES:
+
+* **TLS Certificate Verification On by Default**: `VMSConfig.SslVerify` changed from `bool` (default `false`, verification OFF) to `*bool`, where `nil` (unset) means verify. 
+
+ENHANCEMENTS:
+
+* **Custom CA and mTLS Client Certificates**: Added `VMSConfig.TLS` (`TLSConfig`) to trust a custom CA for the VMS server certificate and to present a client certificate when VMS requires mTLS (`PATCH /vms/{id}/set_client_certificate/`). Each item is given as a file path or as PEM material. Client certificate files are re-read on each new TLS connection, so rotated certificates are used without recreating the client.
+* **TLSOpts Hook**: Added `VMSConfig.TLSOpts []func(*tls.Config)` to adjust the generated TLS config (cipher suites, min version, ...).
+
 ## 0.170.0
 
 ENHANCEMENTS:

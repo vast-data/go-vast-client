@@ -293,7 +293,7 @@ func (sr *SchemaReference) getInputDefinitionsFromSchema(from InputDefinitionFro
 	case InputDefinitionFromQueryParams:
 		schema, err = sr.getSchemaFromQueryParamsRef()
 	default:
-		panic(fmt.Sprintf("unknown input definition from (%q)", from))
+		panic(fmt.Sprintf("unknown input definition from (%d)", from))
 	}
 
 	if err != nil {

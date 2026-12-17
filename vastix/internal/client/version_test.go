@@ -33,12 +33,13 @@ func TestFetchVastVersion_ForbiddenReturnsPlaceholder(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	host, port := splitHostPort(t, server.Listener.Addr().String())
+	sslVerify := false
 	rest, err := vastclient.NewVMSRest(&vastclient.VMSConfig{
 		Host:       host,
 		Port:       port,
 		Username:   "tenant-admin",
 		Password:   "secret",
-		SslVerify:  false,
+		SslVerify:  &sslVerify,
 		ApiVersion: "latest",
 	})
 	if err != nil {

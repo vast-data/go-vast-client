@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -23,9 +24,16 @@ type VMSConfig struct {
 	// instead of sending X-Tenant-Name on /api/token/. VMS treats path and header as equivalent
 	// at login.
 	UseTenantTokenPath bool
-	// SslVerify enables TLS certificate verification. Defaults to false (verification OFF);
-	// set to true in production to protect credentials against interception.
-	SslVerify      bool
+	// SslVerify controls TLS certificate verification. nil (default) and true verify;
+	// point it to false only for clusters whose certificate cannot be verified, as it
+	// exposes credentials to interception. Prefer TLS.CACertPEM for self-signed VMS.
+	SslVerify *bool
+	// TLS optionally sets a custom CA for the VMS server certificate and/or a client
+	// certificate for VMS mTLS. Applies to API requests and to JWT login/refresh.
+	TLS *TLSConfig
+	// TLSOpts are applied in order to the *tls.Config built from SslVerify and TLS.
+	// Sessions with TLSOpts never share a JWT authenticator with other sessions.
+	TLSOpts        []func(*tls.Config)
 	RespectProxy   bool           // Whether to respect proxy environment variables (HTTP_PROXY, HTTPS_PROXY, NO_PROXY).
 	Timeout        *time.Duration // HTTP client timeout. If nil, a default is applied by validators.
 	MaxConnections int            // Maximum number of concurrent HTTP connections.
@@ -81,6 +89,11 @@ type VMSConfig struct {
 	// Returns:
 	//   - error: Any decoding or validation error encountered during population.
 	FillFn func(r Record, container any) error
+}
+
+// SslVerifyEnabled reports whether TLS certificates are verified (SslVerify nil or true).
+func (config *VMSConfig) SslVerifyEnabled() bool {
+	return config.SslVerify == nil || *config.SslVerify
 }
 
 // VMSConfigFunc defines a function that can modify or validate a VMSConfig.
