@@ -20,11 +20,12 @@ func testDEConfig(t *testing.T, server *httptest.Server) *core.VMSConfig {
 	host, portStr := addr[:lastColon], addr[lastColon+1:]
 	port, _ := strconv.ParseUint(portStr, 10, 64)
 	timeout := time.Minute
+	sslVerify := false
 	return &core.VMSConfig{
 		Host:       host,
 		Port:       port,
 		ApiToken:   "test-token",
-		SslVerify:  false,
+		SslVerify:  &sslVerify,
 		Timeout:    &timeout,
 		ApiVersion: "latest",
 	}

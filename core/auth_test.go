@@ -429,7 +429,7 @@ func TestCreateAuthenticatorDoesNotAuthorize(t *testing.T) {
 	config := &VMSConfig{
 		Host:      "test.example.com",
 		Port:      443,
-		SslVerify: false,
+		SslVerify: &sslVerifyOff,
 		Username:  "testuser",
 		Password:  "testpass",
 	}
@@ -475,7 +475,7 @@ func TestConcurrentAuthenticatorCreation(t *testing.T) {
 	config := &VMSConfig{
 		Host:      "test.example.com",
 		Port:      443,
-		SslVerify: false,
+		SslVerify: &sslVerifyOff,
 		Username:  "testuser",
 		Password:  "testpass",
 		Tenant:    "test-tenant",

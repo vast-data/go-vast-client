@@ -195,9 +195,11 @@ type SudoPassword struct {
 type VpnLastUsed struct {
 	gorm.Model
 
-	// LastIP is the last IP address submitted in the IP Forwarding widget
+	// LastIP is the last IP address(es) submitted in the IP Forwarding widget.
+	// Stored as a JSON array (e.g. ["10.0.0.1","10.0.0.2"]) or a legacy single/comma-separated value.
 	LastIP string `json:"last_ip" gorm:"size:255"`
 
-	// LastVipPoolName is the last VIP pool name submitted in the VIP Pool Forwarding widget
+	// LastVipPoolName is the last VIP pool name(s) submitted in the VIP Pool Forwarding widget.
+	// Must be a JSON array string (e.g. ["pool-a","pool-b"]).
 	LastVipPoolName string `json:"last_vip_pool_name" gorm:"size:255"`
 }

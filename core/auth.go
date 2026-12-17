@@ -39,7 +39,7 @@ func createAuthenticator(config *VMSConfig) (Authenticator, error) {
 		authenticator = &ApiRTokenAuthenticator{
 			Host:      config.Host,
 			Port:      config.Port,
-			SslVerify: config.SslVerify,
+			SslVerify: config.SslVerifyEnabled(),
 			Token:     config.ApiToken,
 			Tenant:    config.Tenant,
 		}
@@ -47,7 +47,7 @@ func createAuthenticator(config *VMSConfig) (Authenticator, error) {
 		authenticator = &BaseAuthAuthenticator{
 			Host:      config.Host,
 			Port:      config.Port,
-			SslVerify: config.SslVerify,
+			SslVerify: config.SslVerifyEnabled(),
 			Username:  config.Username,
 			Password:  config.Password,
 			Tenant:    config.Tenant,
@@ -56,7 +56,7 @@ func createAuthenticator(config *VMSConfig) (Authenticator, error) {
 		jwtAuth := &JWTAuthenticator{
 			Host:         config.Host,
 			Port:         config.Port,
-			SslVerify:    config.SslVerify,
+			SslVerify:    config.SslVerifyEnabled(),
 			RespectProxy: config.RespectProxy,
 			Username:     config.Username,
 			Password:     config.Password,
@@ -66,6 +66,11 @@ func createAuthenticator(config *VMSConfig) (Authenticator, error) {
 		if config.UseTenantTokenPath && config.Tenant != "" {
 			jwtAuth.useTenantTokenPath = true
 		}
+		tlsSettings, err := newVMSTLS(config)
+		if err != nil {
+			return nil, err
+		}
+		jwtAuth.tlsSettings = tlsSettings
 		jwtAuth.reuseWindow = jwtReuseWindow
 		jwtAuth.authCond = sync.NewCond(&jwtAuth.mu)
 		authenticator = jwtAuth
@@ -117,6 +122,7 @@ type JWTAuthenticator struct {
 	// peer finished, e.g. a 401 for a token the peer has already replaced. Zero disables.
 	reuseWindow    time.Duration
 	lastAuthorized time.Time
+	tlsSettings    *vmsTLS
 }
 
 func parseToken(rsp *http.Response) (*jwtToken, error) {
@@ -257,9 +263,9 @@ func (auth *JWTAuthenticator) acquireToken(client *http.Client) error {
 //  3. Reuse Window (auth.reuseWindow / auth.lastAuthorized):
 //     - lastAuthorized is set on each successful authorization
 //     - A call that finds a usable token authorized less than reuseWindow ago
-//       reuses it instead of clearing it and calling again. This covers goroutines
-//       woken from Wait() and callers that arrive just after a peer finished
-//       (e.g. a 401 for a token the peer has already replaced)
+//     reuses it instead of clearing it and calling again. This covers goroutines
+//     woken from Wait() and callers that arrive just after a peer finished
+//     (e.g. a 401 for a token the peer has already replaced)
 //
 //  4. Token Clearing Strategy:
 //     - Before attempting authorization, we clear auth.Token.Access
@@ -318,14 +324,7 @@ func (auth *JWTAuthenticator) authorize() error {
 	auth.mu.Unlock() // Release lock before making HTTP calls
 
 	// Now make HTTP calls without holding the lock
-	tr := &http.Transport{
-		TLSClientConfig: &tls.Config{
-			// Mirrors VMSConfig.SslVerify: zero value (false) DISABLES certificate verification.
-			// Credentials are sent over this connection, so callers should set SslVerify: true.
-			InsecureSkipVerify: !auth.SslVerify, // #nosec G402 -- opt-in via SslVerify; default is verify-OFF (see above). nosemgrep: go.lang.security.audit.crypto.insecure-skip-verify
-			MinVersion:         tls.VersionTLS12,
-		},
-	}
+	tr := &http.Transport{TLSClientConfig: auth.clientTLSConfig()}
 	if auth.RespectProxy {
 		tr.Proxy = http.ProxyFromEnvironment
 	}
@@ -363,6 +362,17 @@ func (auth *JWTAuthenticator) authorize() error {
 	return err
 }
 
+func (auth *JWTAuthenticator) clientTLSConfig() *tls.Config {
+	if tlsConfig := auth.tlsSettings.clone(); tlsConfig != nil {
+		return tlsConfig
+	}
+	// Only for authenticators built without createAuthenticator.
+	return &tls.Config{
+		InsecureSkipVerify: !auth.SslVerify, // #nosec G402 -- SslVerify holds the resolved VMSConfig.SslVerifyEnabled(). nosemgrep: go.lang.security.audit.crypto.insecure-skip-verify
+		MinVersion:         tls.VersionTLS12,
+	}
+}
+
 func (auth *JWTAuthenticator) setAuthHeader(headers *http.Header) {
 	auth.mu.RLock()
 	defer auth.mu.RUnlock()
@@ -384,7 +394,8 @@ func (auth *JWTAuthenticator) equal(other Authenticator) bool {
 		auth.Port == otherAuth.Port &&
 		auth.Tenant == otherAuth.Tenant &&
 		auth.useTenantTokenPath == otherAuth.useTenantTokenPath &&
-		auth.SslVerify == otherAuth.SslVerify
+		auth.SslVerify == otherAuth.SslVerify &&
+		auth.tlsSettings.equal(otherAuth.tlsSettings)
 }
 
 func (auth *JWTAuthenticator) setInitialized(state bool) {

@@ -16,6 +16,9 @@ type (
 	// VMSConfig holds connection and authentication configuration for a VAST cluster.
 	VMSConfig = core.VMSConfig
 
+	// TLSConfig sets a custom CA and/or a client certificate (mTLS) for VMSConfig.TLS.
+	TLSConfig = core.TLSConfig
+
 	// Params is a map[string]any for flexible API parameters.
 	Params = core.Params
 

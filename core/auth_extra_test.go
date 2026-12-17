@@ -238,7 +238,7 @@ func TestCreateAuthenticator_UseTenantTokenPath(t *testing.T) {
 	}()
 
 	auth, err := createAuthenticator(&VMSConfig{
-		Host: "test.example.com", Port: 443, SslVerify: false,
+		Host: "test.example.com", Port: 443, SslVerify: &sslVerifyOff,
 		Username: "tenant-admin", Password: "password", Tenant: "tenant-b",
 	})
 	if err != nil {
@@ -253,7 +253,7 @@ func TestCreateAuthenticator_UseTenantTokenPath(t *testing.T) {
 	}
 
 	auth2, err := createAuthenticator(&VMSConfig{
-		Host: "test.example.com", Port: 443, SslVerify: false,
+		Host: "test.example.com", Port: 443, SslVerify: &sslVerifyOff,
 		Username: "tenant-admin", Password: "password", Tenant: "tenant-b",
 		UseTenantTokenPath: true,
 	})

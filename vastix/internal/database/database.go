@@ -650,7 +650,8 @@ func (s *Service) SaveVpnLastUsedIP(ip string) error {
 	return s.saveVpnLastUsed(func(r *VpnLastUsed) { r.LastIP = ip })
 }
 
-// SaveVpnLastUsedVipPool persists the most recently submitted VIP pool name.
+// SaveVpnLastUsedVipPool persists the most recently submitted VIP pool name(s)
+// as a JSON array string (e.g. ["pool-a","pool-b"]).
 func (s *Service) SaveVpnLastUsedVipPool(name string) error {
 	return s.saveVpnLastUsed(func(r *VpnLastUsed) { r.LastVipPoolName = name })
 }

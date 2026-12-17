@@ -41,7 +41,7 @@ func TestVMSSession_fetchSchema(t *testing.T) {
 		Port:       port,
 		Username:   "admin",
 		Password:   "secret",
-		SslVerify:  false,
+		SslVerify:  &sslVerifyOff,
 		Timeout:    &timeout,
 		ApiVersion: "latest",
 	}

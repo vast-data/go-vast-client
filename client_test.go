@@ -23,11 +23,12 @@ func testVMSConfig(t *testing.T, server *httptest.Server) *VMSConfig {
 	t.Helper()
 	host, port := parseTestServerAddress(server.Listener.Addr().String())
 	timeout := time.Minute
+	sslVerify := false
 	return &VMSConfig{
 		Host:           host,
 		Port:           port,
 		ApiToken:       "test-token",
-		SslVerify:      false,
+		SslVerify:      &sslVerify,
 		Timeout:        &timeout,
 		MaxConnections: 5,
 		ApiVersion:     "latest",

@@ -20,7 +20,7 @@ func newTestSession(t *testing.T, server *httptest.Server) *VMSSession {
 		Host:           host,
 		Port:           port,
 		ApiToken:       "test-token",
-		SslVerify:      false,
+		SslVerify:      &sslVerifyOff,
 		Timeout:        &timeout,
 		MaxConnections: 5,
 		ApiVersion:     "latest",

@@ -134,7 +134,7 @@ func NewRest(
 		Username:   username,
 		Password:   password,
 		ApiToken:   apiToken,
-		SslVerify:  sslVerify,
+		SslVerify:  &sslVerify,
 		Tenant:     tenant,
 		UserAgent:  getUserAgent(),
 		ApiVersion: apiVersion,
