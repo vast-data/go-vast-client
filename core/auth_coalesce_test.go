@@ -1,7 +1,9 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -35,7 +37,7 @@ func (g *tokenGate) enter() {
 }
 
 // waitReached blocks until the first token request reaches the handler, which
-// means the leader goroutine is inside its HTTP call with authorizing == true.
+// means the renewal is in progress.
 func (g *tokenGate) waitReached() {
 	<-g.reached
 }
@@ -45,11 +47,11 @@ func (g *tokenGate) releaseAll() {
 }
 
 // followerParkTime gives freshly started follower goroutines time to block on
-// authCond. Followers perform no I/O before parking, so this is generous.
+// the renewal. Followers perform no I/O before parking, so this is generous.
 const followerParkTime = 200 * time.Millisecond
 
 func newCoalesceTestAuth(host string, port uint64) *JWTAuthenticator {
-	auth := &JWTAuthenticator{
+	return &JWTAuthenticator{
 		Host:      host,
 		Port:      port,
 		SslVerify: false,
@@ -57,9 +59,22 @@ func newCoalesceTestAuth(host string, port uint64) *JWTAuthenticator {
 		Password:  "testpass",
 		Token:     &jwtToken{},
 	}
-	auth.authCond = sync.NewCond(&auth.mu)
-	auth.reuseWindow = time.Hour // waiters and late callers reuse a peer's token
-	return auth
+}
+
+// rejectCurrent authorizes like a request whose token, the current one, was
+// refused by the VMS.
+func rejectCurrent(auth *JWTAuthenticator) error {
+	auth.mu.RLock()
+	rejected := auth.authorization()
+	auth.mu.RUnlock()
+	return authorizeRejected(auth, rejected)
+}
+
+// authorizeRejected authorizes like a request that was sent with the given
+// Authorization header and got a 401.
+func authorizeRejected(auth *JWTAuthenticator, sentAuth string) error {
+	auth.reject(sentAuth, &ApiError{StatusCode: http.StatusUnauthorized})
+	return auth.authorize(context.Background())
 }
 
 func assertToken(t *testing.T, auth *JWTAuthenticator, wantToken string) {
@@ -106,11 +121,11 @@ func TestNoRedundantAcquireWhileLeaderInFlight(t *testing.T) {
 	const followers = 20
 	results := make(chan error, followers+1)
 
-	go func() { results <- auth.authorize() }()
+	go func() { results <- auth.authorize(context.Background()) }()
 	gate.waitReached() // Leader is inside its HTTP call
 
 	for i := 0; i < followers; i++ {
-		go func() { results <- auth.authorize() }()
+		go func() { results <- auth.authorize(context.Background()) }()
 	}
 	time.Sleep(followerParkTime)
 	gate.releaseAll()
@@ -153,16 +168,15 @@ func TestNoRedundantRefreshWhileLeaderInFlight(t *testing.T) {
 	host, port := parseTestServerAddress(server.Listener.Addr().String())
 	auth := newCoalesceTestAuth(host, port)
 	auth.Token = &jwtToken{Access: "stale-token", Refresh: "stale-refresh"}
-	auth.setInitialized(true)
 
 	const followers = 20
 	results := make(chan error, followers+1)
 
-	go func() { results <- auth.authorize() }()
+	go func() { results <- authorizeRejected(auth, bearer("stale-token")) }()
 	gate.waitReached()
 
 	for i := 0; i < followers; i++ {
-		go func() { results <- auth.authorize() }()
+		go func() { results <- authorizeRejected(auth, bearer("stale-token")) }()
 	}
 	time.Sleep(followerParkTime)
 	gate.releaseAll()
@@ -182,64 +196,80 @@ func TestNoRedundantRefreshWhileLeaderInFlight(t *testing.T) {
 	assertToken(t, auth, "refreshed-1")
 }
 
-// TestWaitersRetryWhenLeaderAuthorizeFails verifies that coalescing is keyed on
-// a successful authorization: when the leader fails, exactly one waiter retries
-// and the rest reuse its token. A failing leader must not silently satisfy the
-// waiters, and the waiters must not all retry.
-func TestWaitersRetryWhenLeaderAuthorizeFails(t *testing.T) {
-	var acquireCalls int32
+// TestWaitersShareFailedAuthorize verifies that callers waiting for a renewal that
+// fails all get its error at once, instead of retrying one after another, and that
+// the failure is not remembered: the next call tries again.
+func TestWaitersShareFailedAuthorize(t *testing.T) {
 	gate := newTokenGate()
-
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/token/" {
-			t.Errorf("unexpected request path %q", r.URL.Path)
-			http.Error(w, "unexpected path", http.StatusNotFound)
-			return
-		}
-		n := atomic.AddInt32(&acquireCalls, 1)
-		gate.enter()
+	vms := &fakeVMS{t: t, acquireGate: gate, acquireFail: func(n int32) int {
 		if n == 1 {
-			http.Error(w, "vms unavailable", http.StatusInternalServerError)
-			return
+			return http.StatusInternalServerError
 		}
-		writeTokenResponse(w, "access-"+strconv.Itoa(int(n)), "refresh-"+strconv.Itoa(int(n)))
-	}))
+		return 0
+	}}
+	server := httptest.NewTLSServer(vms)
 	defer server.Close()
 
 	host, port := parseTestServerAddress(server.Listener.Addr().String())
 	auth := newCoalesceTestAuth(host, port)
 
-	const followers = 4
-	results := make(chan error, followers+1)
-
-	go func() { results <- auth.authorize() }()
-	gate.waitReached()
-
-	for i := 0; i < followers; i++ {
-		go func() { results <- auth.authorize() }()
+	const callers = 5
+	results := make(chan error, callers)
+	for i := 0; i < callers; i++ {
+		go func() { results <- auth.authorize(context.Background()) }()
 	}
+	gate.waitReached()
 	time.Sleep(followerParkTime)
 	gate.releaseAll()
 
-	failures := 0
-	for i := 0; i < followers+1; i++ {
-		if err := <-results; err != nil {
-			failures++
+	for i := 0; i < callers; i++ {
+		if err := <-results; !ExpectStatusCodes(err, http.StatusInternalServerError) {
+			t.Errorf("authorize error = %v, want the shared 500", err)
 		}
 	}
+	requireCounts(t, vms, 1, 0)
 
-	if failures != 1 {
-		t.Errorf("failed authorize calls = %d, want 1 (only the leader saw the error)", failures)
+	if err := auth.authorize(context.Background()); err != nil {
+		t.Fatalf("authorize after failure: %v", err)
 	}
-	if calls := atomic.LoadInt32(&acquireCalls); calls != 2 {
-		t.Errorf("token acquisitions = %d, want 2 (one failure plus one retry)", calls)
+	requireCounts(t, vms, 2, 0)
+	assertToken(t, auth, "access-a2")
+}
+
+// TestWaitingHonorsContext verifies that a caller stops waiting when its context
+// ends, without cancelling the renewal others wait for.
+func TestWaitingHonorsContext(t *testing.T) {
+	gate := newTokenGate()
+	vms := &fakeVMS{t: t, acquireGate: gate}
+	server := httptest.NewTLSServer(vms)
+	defer server.Close()
+
+	host, port := parseTestServerAddress(server.Listener.Addr().String())
+	auth := newCoalesceTestAuth(host, port)
+
+	// The impatient caller is the one that starts the renewal.
+	ctx, cancel := context.WithCancel(context.Background())
+	impatient := make(chan error, 1)
+	go func() { impatient <- auth.authorize(ctx) }()
+	gate.waitReached()
+	patient := make(chan error, 1)
+	go func() { patient <- auth.authorize(context.Background()) }()
+
+	cancel() // the login is still held by the gate
+	if err := <-impatient; !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled caller got %v, want context.Canceled", err)
 	}
-	assertToken(t, auth, "access-2")
+	gate.releaseAll()
+	if err := <-patient; err != nil {
+		t.Errorf("patient caller failed: %v", err)
+	}
+	requireCounts(t, vms, 1, 0)
+	assertToken(t, auth, "access-a1")
 }
 
 // TestSequentialAuthorizeIsNotCoalesced guards the other direction: coalescing
-// must not swallow deliberate sequential authorize calls, so each one still
-// reaches the VMS.
+// must not swallow sequential rejections of different tokens, so each one still
+// reaches the VMS, however recently the token was issued.
 func TestSequentialAuthorizeIsNotCoalesced(t *testing.T) {
 	var refreshCalls, acquireCalls int32
 
@@ -260,10 +290,9 @@ func TestSequentialAuthorizeIsNotCoalesced(t *testing.T) {
 
 	host, port := parseTestServerAddress(server.Listener.Addr().String())
 	auth := newCoalesceTestAuth(host, port)
-	auth.reuseWindow = 0 // deliberate sequential calls must each reach the VMS
 
 	for i := 0; i < 3; i++ {
-		if err := auth.authorize(); err != nil {
+		if err := rejectCurrent(auth); err != nil {
 			t.Fatalf("sequential authorize %d failed: %v", i+1, err)
 		}
 	}

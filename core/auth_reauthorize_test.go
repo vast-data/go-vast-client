@@ -90,17 +90,6 @@ func newJWTTestSession(t *testing.T, server *httptest.Server) *VMSSession {
 
 func jwtOf(session *VMSSession) *JWTAuthenticator { return session.auth.(*JWTAuthenticator) }
 
-// ageToken makes the current token older than the reuse window; noWindow
-// disables reuse so each rejection renews deterministically.
-func ageToken(session *VMSSession) {
-	j := jwtOf(session)
-	j.mu.Lock()
-	j.lastAuthorized = time.Now().Add(-time.Hour)
-	j.mu.Unlock()
-}
-
-func noWindow(session *VMSSession) { jwtOf(session).reuseWindow = 0 }
-
 func getViews(session *VMSSession) error {
 	_, err := session.Get(context.Background(), "views", nil, nil)
 	return err
@@ -176,9 +165,8 @@ func TestEmptyToken_ConcurrentFirstRequestsLogInOnce(t *testing.T) {
 	requireCounts(t, vms, 1, 0)
 }
 
-// When the first login fails while others wait, exactly one waiter takes over
-// and the rest reuse its token.
-func TestEmptyToken_WaitersTakeOverAfterFailedLogin(t *testing.T) {
+// When the first login fails, everyone waiting for it gets the error at once.
+func TestEmptyToken_WaitersShareFailedLogin(t *testing.T) {
 	gate := newTokenGate()
 	vms := &fakeVMS{t: t, acquireGate: gate, acquireFail: func(n int32) int {
 		if n == 1 {
@@ -207,10 +195,10 @@ func TestEmptyToken_WaitersTakeOverAfterFailedLogin(t *testing.T) {
 			failures++
 		}
 	}
-	if failures != 1 {
-		t.Errorf("failed requests = %d, want 1 (only the leader)", failures)
+	if failures != requests {
+		t.Errorf("failed requests = %d, want %d", failures, requests)
 	}
-	requireCounts(t, vms, 2, 0)
+	requireCounts(t, vms, 1, 0)
 }
 
 // A failed first login leaves no token; the next request logs in again.
@@ -277,10 +265,9 @@ func TestRejected_LateResponseReusesRenewedToken(t *testing.T) {
 			server := httptest.NewTLSServer(vms)
 			defer server.Close()
 			session := newJWTTestSession(t, server)
-			if err := session.auth.authorize(); err != nil {
+			if err := session.auth.authorize(context.Background()); err != nil {
 				t.Fatalf("initial login failed: %v", err)
 			}
-			ageToken(session)
 
 			requireNoErrors(t, runConcurrently(2, func() error { return getViews(session) }))
 			requireCounts(t, vms, 1, 1)
@@ -319,10 +306,9 @@ func TestRejected_ConcurrentResponsesRefreshOnce(t *testing.T) {
 			server := httptest.NewTLSServer(vms)
 			defer server.Close()
 			session := newJWTTestSession(t, server)
-			if err := session.auth.authorize(); err != nil {
+			if err := session.auth.authorize(context.Background()); err != nil {
 				t.Fatalf("initial login failed: %v", err)
 			}
-			ageToken(session)
 
 			requireNoErrors(t, runConcurrently(requests, func() error { return getViews(session) }))
 			requireCounts(t, vms, 1, 1)
@@ -350,6 +336,12 @@ func TestRejected_PermissionDeniedDoesNotReauthorize(t *testing.T) {
 		t.Errorf("resource calls = %d, want 1 (no retry)", calls)
 	}
 	requireCounts(t, vms, 1, 0)
+
+	// The token was not refused, so the next request keeps using it.
+	if err := getViews(session); err == nil {
+		t.Fatal("second request succeeded, want permission error")
+	}
+	requireCounts(t, vms, 1, 0)
 }
 
 // A token the VMS keeps rejecting stops after maxRetries attempts, renewing
@@ -364,7 +356,6 @@ func TestRejected_PersistentRejectionIsBounded(t *testing.T) {
 	server := httptest.NewTLSServer(vms)
 	defer server.Close()
 	session := newJWTTestSession(t, server)
-	noWindow(session)
 
 	err := getViews(session)
 	var apiErr *ApiError
@@ -390,7 +381,6 @@ func TestRejected_ExpiredRefreshTokenFallsBackToLogin(t *testing.T) {
 	server := httptest.NewTLSServer(vms)
 	defer server.Close()
 	session := newJWTTestSession(t, server)
-	noWindow(session)
 
 	if err := getViews(session); err != nil {
 		t.Fatalf("request failed: %v", err)
@@ -398,9 +388,10 @@ func TestRejected_ExpiredRefreshTokenFallsBackToLogin(t *testing.T) {
 	requireCounts(t, vms, 2, 1)
 }
 
-// A failed renewal is returned to the caller and leaves no token, so the next
-// request renews again instead of reusing the rejected one.
+// A failed renewal is returned to the caller. The next request renews again and
+// never sends the token that was already rejected.
 func TestRejected_FailedRenewalIsRetriedByNextRequest(t *testing.T) {
+	var staleCalls int32
 	vms := &fakeVMS{t: t, refreshFail: func(n int32) int {
 		if n == 1 {
 			return http.StatusServiceUnavailable
@@ -410,6 +401,7 @@ func TestRejected_FailedRenewalIsRetriedByNextRequest(t *testing.T) {
 	vms.resource = func(w http.ResponseWriter, r *http.Request) {
 		switch r.Header.Get(HeaderAuthorization) {
 		case bearer("access-a1"):
+			atomic.AddInt32(&staleCalls, 1)
 			http.Error(w, `{"detail":"token expired"}`, http.StatusUnauthorized)
 		case bearer("access-r2"):
 			writeOK(w)
@@ -421,7 +413,6 @@ func TestRejected_FailedRenewalIsRetriedByNextRequest(t *testing.T) {
 	server := httptest.NewTLSServer(vms)
 	defer server.Close()
 	session := newJWTTestSession(t, server)
-	noWindow(session)
 
 	if err := getViews(session); err == nil {
 		t.Fatal("first request succeeded, want renewal error")
@@ -430,15 +421,18 @@ func TestRejected_FailedRenewalIsRetriedByNextRequest(t *testing.T) {
 		t.Fatalf("second request failed: %v", err)
 	}
 	requireCounts(t, vms, 1, 2)
+	if calls := atomic.LoadInt32(&staleCalls); calls != 1 {
+		t.Errorf("rejected token was sent %d times, want 1", calls)
+	}
 }
 
 // ---------------------------------------------------------------------------
 // Authenticator level
 // ---------------------------------------------------------------------------
 
-// authorize reuses a token installed within the window, renews once it is
-// older, and never reuses when the window is disabled.
-func TestAuthorizeReuseWindow(t *testing.T) {
+// Only a rejection of the current token renews it. A late rejection of a token
+// that was already replaced does not, no matter how late it is.
+func TestAuthorizeRenewsOnlyRejectedCurrentToken(t *testing.T) {
 	vms := &fakeVMS{t: t, resource: func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("unexpected request %s", r.URL.Path)
 	}}
@@ -446,96 +440,25 @@ func TestAuthorizeReuseWindow(t *testing.T) {
 	defer server.Close()
 	host, port := parseTestServerAddress(server.Listener.Addr().String())
 	auth := newCoalesceTestAuth(host, port)
-	auth.reuseWindow = time.Hour
 
-	for i := 0; i < 3; i++ { // first logs in, the rest fall inside the window
-		if err := auth.authorize(); err != nil {
-			t.Fatalf("authorize %d failed: %v", i+1, err)
+	steps := []struct {
+		name, rejected              string
+		wantAcquires, wantRefreshes int32
+		wantToken                   string
+	}{
+		{"first use logs in", "", 1, 0, "access-a1"},
+		{"usable token is kept", "", 1, 0, "access-a1"},
+		{"rejected right after login", bearer("access-a1"), 1, 1, "access-r1"},
+		{"late rejection of the old token", bearer("access-a1"), 1, 1, "access-r1"},
+		{"new token rejected too", bearer("access-r1"), 1, 2, "access-r2"},
+	}
+	for _, step := range steps {
+		if err := authorizeRejected(auth, step.rejected); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
 		}
+		requireCounts(t, vms, step.wantAcquires, step.wantRefreshes)
+		assertToken(t, auth, step.wantToken)
 	}
-	requireCounts(t, vms, 1, 0)
-	assertToken(t, auth, "access-a1")
-
-	auth.lastAuthorized = time.Now().Add(-2 * time.Hour) // token now older than window
-	if err := auth.authorize(); err != nil {
-		t.Fatalf("authorize after window failed: %v", err)
-	}
-	requireCounts(t, vms, 1, 1)
-	assertToken(t, auth, "access-r1")
-
-	auth.reuseWindow = 0 // disabled: always renews
-	if err := auth.authorize(); err != nil {
-		t.Fatalf("authorize with window disabled failed: %v", err)
-	}
-	requireCounts(t, vms, 1, 2)
-}
-
-// A failed authorize must not open the window: the next call retries.
-func TestAuthorizeReuseWindowNotOpenedByFailure(t *testing.T) {
-	vms := &fakeVMS{t: t, acquireFail: func(n int32) int {
-		if n == 1 {
-			return http.StatusServiceUnavailable
-		}
-		return 0
-	}, resource: func(w http.ResponseWriter, r *http.Request) {}}
-	server := httptest.NewTLSServer(vms)
-	defer server.Close()
-	host, port := parseTestServerAddress(server.Listener.Addr().String())
-	auth := newCoalesceTestAuth(host, port)
-	auth.reuseWindow = time.Hour
-
-	if err := auth.authorize(); err == nil {
-		t.Fatal("first authorize succeeded, want error")
-	}
-	if err := auth.authorize(); err != nil {
-		t.Fatalf("second authorize failed: %v", err)
-	}
-	requireCounts(t, vms, 2, 0)
-}
-
-// Waiters rejected with the same token: when the leader's refresh fails, one
-// waiter takes over and the rest reuse its token.
-func TestAuthorizeIfStale_WaitersTakeOverAfterFailedRefresh(t *testing.T) {
-	gate := newTokenGate()
-	var refreshes int32
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := atomic.AddInt32(&refreshes, 1)
-		gate.enter()
-		if n == 1 {
-			http.Error(w, "vms unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		writeTokenResponse(w, "access-r"+strconv.Itoa(int(n)), "refresh-r"+strconv.Itoa(int(n)))
-	}))
-	defer server.Close()
-	host, port := parseTestServerAddress(server.Listener.Addr().String())
-	auth := newCoalesceTestAuth(host, port)
-	auth.Token = &jwtToken{Access: "stale-token", Refresh: "stale-refresh"}
-	auth.setInitialized(true)
-
-	const waiters = 5
-	results := make(chan error, waiters)
-	go func() { results <- auth.authorize() }()
-	gate.waitReached()
-	for i := 1; i < waiters; i++ {
-		go func() { results <- auth.authorize() }()
-	}
-	time.Sleep(followerParkTime)
-	gate.releaseAll()
-
-	failures := 0
-	for i := 0; i < waiters; i++ {
-		if err := <-results; err != nil {
-			failures++
-		}
-	}
-	if failures != 1 {
-		t.Errorf("failed calls = %d, want 1", failures)
-	}
-	if got := atomic.LoadInt32(&refreshes); got != 2 {
-		t.Errorf("refreshes = %d, want 2 (failure plus one takeover)", got)
-	}
-	assertToken(t, auth, "access-r2")
 }
 
 // API-token and Basic auth have no renewal: a rejection retries (bounded) via
@@ -573,39 +496,4 @@ func TestRejected_StaticCredentialsRetryBounded(t *testing.T) {
 			}
 		})
 	}
-}
-
-// A rejection that arrives seconds after a peer renewed (a slow request) is
-// still covered by the default window, but not once it has passed.
-func TestDefaultReuseWindowCoversSlowRejections(t *testing.T) {
-	vms := &fakeVMS{t: t, resource: func(w http.ResponseWriter, r *http.Request) {
-		t.Errorf("unexpected request %s", r.URL.Path)
-	}}
-	server := httptest.NewTLSServer(vms)
-	defer server.Close()
-	session := newJWTTestSession(t, server)
-	auth := jwtOf(session)
-
-	if auth.reuseWindow < 25*time.Second {
-		t.Fatalf("default reuse window = %v, want it to outlast slow requests (>= 25s)", auth.reuseWindow)
-	}
-	if err := auth.authorize(); err != nil {
-		t.Fatalf("login failed: %v", err)
-	}
-
-	auth.mu.Lock()
-	auth.lastAuthorized = time.Now().Add(-10 * time.Second) // peer renewed 10s ago
-	auth.mu.Unlock()
-	if err := auth.authorize(); err != nil {
-		t.Fatalf("late authorize failed: %v", err)
-	}
-	requireCounts(t, vms, 1, 0)
-
-	auth.mu.Lock()
-	auth.lastAuthorized = time.Now().Add(-auth.reuseWindow - time.Second)
-	auth.mu.Unlock()
-	if err := auth.authorize(); err != nil {
-		t.Fatalf("authorize after window failed: %v", err)
-	}
-	requireCounts(t, vms, 1, 1)
 }
