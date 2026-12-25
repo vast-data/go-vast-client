@@ -1,11 +1,11 @@
 package core
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"sync"
 	"testing"
 )
 
@@ -35,10 +35,6 @@ func TestApiRTokenAuthenticator_SetAuthHeaderAndEqual(t *testing.T) {
 		t.Fatalf("tenant header = %q", got)
 	}
 
-	auth.setInitialized(true)
-	if !auth.isInitialized() {
-		t.Fatal("api token should stay initialized")
-	}
 	if !auth.equal(other) {
 		t.Fatal("expected equal authenticators")
 	}
@@ -59,7 +55,7 @@ func TestBaseAuthAuthenticator_SetAuthHeaderAndEqual(t *testing.T) {
 		Password:  "password",
 		Tenant:    "tenant-b",
 	}
-	if err := auth.authorize(); err != nil {
+	if err := auth.authorize(context.Background()); err != nil {
 		t.Fatalf("authorize: %v", err)
 	}
 
@@ -77,35 +73,11 @@ func TestBaseAuthAuthenticator_SetAuthHeaderAndEqual(t *testing.T) {
 		Username: "admin", Password: "password", Tenant: "tenant-b",
 		encodedAuth: auth.encodedAuth,
 	}
-	auth.setInitialized(false)
-	if !auth.isInitialized() {
-		t.Fatal("basic auth should remain initialized via encoded credentials")
-	}
 	if !auth.equal(other) {
 		t.Fatal("expected equal basic auth authenticators")
 	}
 	if auth.equal(&ApiRTokenAuthenticator{}) {
 		t.Fatal("expected false for different type")
-	}
-}
-
-func TestJWTAuthenticator_SetInitialized(t *testing.T) {
-	auth := &JWTAuthenticator{
-		Host:     "vms.example.com",
-		Port:     443,
-		Username: "admin",
-		Password: "password",
-		Token:    &jwtToken{Access: "token"},
-	}
-	auth.authCond = sync.NewCond(&auth.mu)
-
-	auth.setInitialized(true)
-	if !auth.isInitialized() {
-		t.Fatal("expected initialized after setInitialized(true)")
-	}
-	auth.setInitialized(false)
-	if auth.isInitialized() {
-		t.Fatal("expected not initialized after setInitialized(false)")
 	}
 }
 
@@ -131,8 +103,6 @@ func TestJWTAuthenticator_RefreshTokenErrors(t *testing.T) {
 		Tenant: "tenant-a",
 		Token:  &jwtToken{Access: "old", Refresh: "refresh"},
 	}
-	auth.authCond = sync.NewCond(&auth.mu)
-	auth.setInitialized(true)
 
 	client := &http.Client{Transport: &http.Transport{
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // #nosec G402 -- httptest.NewTLSServer uses a self-signed cert
@@ -166,7 +136,6 @@ func TestJWTAuthenticator_AcquireTokenWithTenantHeader(t *testing.T) {
 		Tenant: "tenant-b",
 		Token:  &jwtToken{},
 	}
-	auth.authCond = sync.NewCond(&auth.mu)
 
 	client := &http.Client{Transport: &http.Transport{
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // #nosec G402 -- httptest.NewTLSServer uses a self-signed cert
@@ -207,7 +176,6 @@ func TestJWTAuthenticator_AcquireTokenWithTenantPath(t *testing.T) {
 		useTenantTokenPath: true,
 		Token:              &jwtToken{},
 	}
-	auth.authCond = sync.NewCond(&auth.mu)
 
 	client := &http.Client{Transport: &http.Transport{
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // #nosec G402 -- httptest.NewTLSServer uses a self-signed cert

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -78,11 +79,10 @@ func TestJWTAuthenticatorLazyInitialization(t *testing.T) {
 		Password:  "testpass",
 		Token:     &jwtToken{},
 	}
-	auth.authCond = sync.NewCond(&auth.mu)
 
-	// Verify authenticator is NOT initialized after creation
-	if auth.isInitialized() {
-		t.Error("JWT authenticator should not be initialized after creation")
+	// Verify there is no token after creation
+	if auth.hasToken() {
+		t.Error("JWT authenticator should not have a token after creation")
 	}
 
 	// Verify no authentication call has been made yet
@@ -91,14 +91,14 @@ func TestJWTAuthenticatorLazyInitialization(t *testing.T) {
 	}
 
 	// Now call authorize() explicitly (simulating first API request)
-	err := auth.authorize()
+	err := auth.authorize(context.Background())
 	if err != nil {
 		t.Fatalf("Failed to authorize: %v", err)
 	}
 
-	// Verify authenticator is NOW initialized
-	if !auth.isInitialized() {
-		t.Error("JWT authenticator should be initialized after authorize()")
+	// Verify there is a token now
+	if !auth.hasToken() {
+		t.Error("JWT authenticator should have a token after authorize()")
 	}
 
 	// Verify exactly one authentication call was made
@@ -106,8 +106,8 @@ func TestJWTAuthenticatorLazyInitialization(t *testing.T) {
 		t.Errorf("Expected 1 auth call after authorize(), got %d", count)
 	}
 
-	// Call authorize() again (simulating subsequent API request)
-	err = auth.authorize()
+	// Call authorize() again (simulating a request rejected with 401)
+	err = rejectCurrent(auth)
 	if err != nil {
 		t.Fatalf("Failed to authorize on second call: %v", err)
 	}
@@ -119,9 +119,9 @@ func TestJWTAuthenticatorLazyInitialization(t *testing.T) {
 	}
 }
 
-// TestJWTAuthenticatorFailedAuthorizationDoesNotInitialize verifies that
-// a failed authorization doesn't mark the authenticator as initialized
-func TestJWTAuthenticatorFailedAuthorizationDoesNotInitialize(t *testing.T) {
+// TestJWTAuthenticatorFailedAuthorizationLeavesNoToken verifies that
+// a failed authorization leaves the authenticator without a token
+func TestJWTAuthenticatorFailedAuthorizationLeavesNoToken(t *testing.T) {
 	var attemptCount int32
 
 	// Create a test server that fails authentication initially
@@ -156,34 +156,32 @@ func TestJWTAuthenticatorFailedAuthorizationDoesNotInitialize(t *testing.T) {
 		Password:  "testpass",
 		Token:     &jwtToken{},
 	}
-	auth.authCond = sync.NewCond(&auth.mu)
-	auth.authCond = sync.NewCond(&auth.mu)
 
-	// Verify not initialized before authorize
-	if auth.isInitialized() {
-		t.Error("JWT authenticator should not be initialized initially")
+	// Verify there is no token before authorize
+	if auth.hasToken() {
+		t.Error("JWT authenticator should not have a token initially")
 	}
 
 	// First authorization attempt should fail
-	err := auth.authorize()
+	err := auth.authorize(context.Background())
 	if err == nil {
 		t.Error("Expected authorization to fail on first attempt")
 	}
 
-	// Verify authenticator is STILL NOT initialized after failed authorization
-	if auth.isInitialized() {
-		t.Error("JWT authenticator should NOT be initialized after failed authorization")
+	// Verify there is still no token after failed authorization
+	if auth.hasToken() {
+		t.Error("JWT authenticator should NOT have a token after failed authorization")
 	}
 
 	// Second authorization attempt should succeed
-	err = auth.authorize()
+	err = auth.authorize(context.Background())
 	if err != nil {
 		t.Fatalf("Expected authorization to succeed on second attempt, got: %v", err)
 	}
 
-	// Verify authenticator is NOW initialized after successful authorization
-	if !auth.isInitialized() {
-		t.Error("JWT authenticator should be initialized after successful authorization")
+	// Verify there is a token after successful authorization
+	if !auth.hasToken() {
+		t.Error("JWT authenticator should have a token after successful authorization")
 	}
 
 	// Verify we made exactly 2 attempts (1 failed, 1 succeeded)
@@ -232,10 +230,9 @@ func TestJWTAuthenticatorTokenRefresh(t *testing.T) {
 		Password:  "testpass",
 		Token:     &jwtToken{},
 	}
-	auth.authCond = sync.NewCond(&auth.mu)
 
 	// First authorization - should get initial token
-	err := auth.authorize()
+	err := auth.authorize(context.Background())
 	if err != nil {
 		t.Fatalf("First authorization failed: %v", err)
 	}
@@ -244,12 +241,12 @@ func TestJWTAuthenticatorTokenRefresh(t *testing.T) {
 		t.Errorf("Expected initial-access-token, got %s", auth.Token.Access)
 	}
 
-	if !auth.isInitialized() {
-		t.Error("Should be initialized after first authorize")
+	if !auth.hasToken() {
+		t.Error("Should have a token after first authorize")
 	}
 
-	// Second authorization - should refresh token
-	err = auth.authorize()
+	// Token rejected - should refresh it
+	err = rejectCurrent(auth)
 	if err != nil {
 		t.Fatalf("Token refresh failed: %v", err)
 	}
@@ -316,10 +313,9 @@ func TestJWTAuthenticatorRefreshTokenExpired(t *testing.T) {
 		Password:  "testpass",
 		Token:     &jwtToken{},
 	}
-	auth.authCond = sync.NewCond(&auth.mu)
 
 	// First authorization - get initial token
-	err := auth.authorize()
+	err := auth.authorize(context.Background())
 	if err != nil {
 		t.Fatalf("First authorization failed: %v", err)
 	}
@@ -329,8 +325,8 @@ func TestJWTAuthenticatorRefreshTokenExpired(t *testing.T) {
 		t.Errorf("Expected access-token-1, got %s", initialToken)
 	}
 
-	// Second authorization - refresh fails, should re-acquire
-	err = auth.authorize()
+	// Token rejected - refresh fails, should re-acquire
+	err = rejectCurrent(auth)
 	if err != nil {
 		t.Fatalf("Re-authorization after refresh failure failed: %v", err)
 	}
@@ -348,15 +344,15 @@ func TestJWTAuthenticatorRefreshTokenExpired(t *testing.T) {
 		t.Errorf("Expected 1 refresh attempt, got %d", refreshCount)
 	}
 
-	// Verify still initialized after re-acquisition
-	if !auth.isInitialized() {
-		t.Error("Should remain initialized after successful re-acquisition")
+	// Verify there is still a token after re-acquisition
+	if !auth.hasToken() {
+		t.Error("Should have a token after successful re-acquisition")
 	}
 }
 
-// TestApiRTokenAuthenticatorAlwaysInitialized verifies that API token
-// authenticator is always considered initialized without any HTTP calls
-func TestApiRTokenAuthenticatorAlwaysInitialized(t *testing.T) {
+// TestApiRTokenAuthenticatorNeedsNoAuthorization verifies that API token
+// authenticator is ready to use without any HTTP calls
+func TestApiRTokenAuthenticatorNeedsNoAuthorization(t *testing.T) {
 	auth := &ApiRTokenAuthenticator{
 		Host:      "test.example.com",
 		Port:      443,
@@ -365,20 +361,10 @@ func TestApiRTokenAuthenticatorAlwaysInitialized(t *testing.T) {
 		Tenant:    "test-tenant",
 	}
 
-	// Should be initialized immediately without any calls
-	if !auth.isInitialized() {
-		t.Error("API token authenticator should always be initialized")
-	}
-
 	// authorize() should be a no-op
-	err := auth.authorize()
+	err := auth.authorize(context.Background())
 	if err != nil {
 		t.Errorf("API token authorize() should not return error, got: %v", err)
-	}
-
-	// Should still be initialized
-	if !auth.isInitialized() {
-		t.Error("API token authenticator should remain initialized after authorize()")
 	}
 }
 
@@ -394,20 +380,10 @@ func TestBaseAuthAuthenticatorInitialization(t *testing.T) {
 		Tenant:    "test-tenant",
 	}
 
-	// Should NOT be initialized before authorize()
-	if auth.isInitialized() {
-		t.Error("Basic auth should not be initialized before authorize()")
-	}
-
 	// Call authorize() to encode credentials
-	err := auth.authorize()
+	err := auth.authorize(context.Background())
 	if err != nil {
 		t.Errorf("Basic auth authorize() failed: %v", err)
-	}
-
-	// Should be initialized after authorize()
-	if !auth.isInitialized() {
-		t.Error("Basic auth should be initialized after authorize()")
 	}
 
 	// Verify credentials were encoded
@@ -446,12 +422,7 @@ func TestCreateAuthenticatorDoesNotAuthorize(t *testing.T) {
 		t.Fatal("Expected JWTAuthenticator")
 	}
 
-	// Verify it is NOT initialized (lazy)
-	if jwtAuth.isInitialized() {
-		t.Error("Authenticator should NOT be initialized immediately after createAuthenticator()")
-	}
-
-	// Verify token is empty (not acquired yet)
+	// Verify token is empty (lazy, not acquired yet)
 	if jwtAuth.Token.Access != "" || jwtAuth.Token.Refresh != "" {
 		t.Error("JWT token should be empty until authorize() is called")
 	}
@@ -560,8 +531,6 @@ func TestConcurrentAuthorizationCalls(t *testing.T) {
 		Password:  "testpass",
 		Token:     &jwtToken{},
 	}
-	auth.authCond = sync.NewCond(&auth.mu)
-	auth.reuseWindow = time.Hour // concurrent callers reuse the leader's token
 
 	// Launch multiple concurrent authorize calls
 	const numGoroutines = 10
@@ -569,7 +538,7 @@ func TestConcurrentAuthorizationCalls(t *testing.T) {
 
 	for i := 0; i < numGoroutines; i++ {
 		go func() {
-			done <- auth.authorize()
+			done <- auth.authorize(context.Background())
 		}()
 	}
 
@@ -581,9 +550,9 @@ func TestConcurrentAuthorizationCalls(t *testing.T) {
 		}
 	}
 
-	// Verify authenticator is initialized
-	if !auth.isInitialized() {
-		t.Error("Authenticator should be initialized after concurrent calls")
+	// Verify there is a token
+	if !auth.hasToken() {
+		t.Error("Authenticator should have a token after concurrent calls")
 	}
 
 	// Verify at least some goroutines succeeded
@@ -612,7 +581,6 @@ func TestSetAuthHeaderWithoutInitialization(t *testing.T) {
 		Password: "testpass",
 		Token:    &jwtToken{Access: "test-token"},
 	}
-	auth.authCond = sync.NewCond(&auth.mu)
 
 	headers := &http.Header{}
 	auth.setAuthHeader(headers)
@@ -635,7 +603,6 @@ func TestAuthenticatorEquality(t *testing.T) {
 		Password:  "pass1",
 		Tenant:    "tenant1",
 	}
-	auth1.authCond = sync.NewCond(&auth1.mu)
 
 	auth2 := &JWTAuthenticator{
 		Host:      "test.example.com",
@@ -645,7 +612,6 @@ func TestAuthenticatorEquality(t *testing.T) {
 		Password:  "pass1",
 		Tenant:    "tenant1",
 	}
-	auth2.authCond = sync.NewCond(&auth2.mu)
 
 	auth3 := &JWTAuthenticator{
 		Host:      "test.example.com",
@@ -655,7 +621,6 @@ func TestAuthenticatorEquality(t *testing.T) {
 		Password:  "pass1",
 		Tenant:    "tenant1",
 	}
-	auth3.authCond = sync.NewCond(&auth3.mu)
 
 	if !auth1.equal(auth2) {
 		t.Error("auth1 and auth2 should be equal")
@@ -710,11 +675,9 @@ func TestConcurrentTokenRefresh(t *testing.T) {
 		Password:  "testpass",
 		Token:     &jwtToken{},
 	}
-	auth.authCond = sync.NewCond(&auth.mu)
-	auth.reuseWindow = time.Hour // concurrent callers reuse the leader's token
 
 	// First, acquire initial token
-	err := auth.authorize()
+	err := auth.authorize(context.Background())
 	if err != nil {
 		t.Fatalf("Initial authorization failed: %v", err)
 	}
@@ -734,7 +697,6 @@ func TestConcurrentTokenRefresh(t *testing.T) {
 	// Capture the "old" token that all goroutines see
 	auth.mu.Lock()
 	oldToken := auth.Token.Access
-	auth.lastAuthorized = time.Now().Add(-2 * time.Hour) // token is expired, outside the reuse window
 	auth.mu.Unlock()
 
 	t.Logf("Old token before concurrent refresh: %s", oldToken)
@@ -742,7 +704,7 @@ func TestConcurrentTokenRefresh(t *testing.T) {
 	// Launch concurrent refresh attempts
 	for i := 0; i < numGoroutines; i++ {
 		go func(id int) {
-			done <- auth.authorize()
+			done <- authorizeRejected(auth, bearer(oldToken))
 		}(i)
 	}
 
@@ -808,12 +770,10 @@ func TestConcurrentTokenAcquisition(t *testing.T) {
 		Password:  "testpass",
 		Token:     &jwtToken{},
 	}
-	auth.authCond = sync.NewCond(&auth.mu)
-	auth.reuseWindow = time.Hour // concurrent callers reuse the leader's token
 
-	// Verify not initialized
-	if auth.isInitialized() {
-		t.Fatal("Should not be initialized before first authorize()")
+	// Verify there is no token
+	if auth.hasToken() {
+		t.Fatal("Should not have a token before first authorize()")
 	}
 
 	// Launch 10 concurrent goroutines all trying to acquire token for first time
@@ -822,7 +782,7 @@ func TestConcurrentTokenAcquisition(t *testing.T) {
 
 	for i := 0; i < numGoroutines; i++ {
 		go func(id int) {
-			done <- auth.authorize()
+			done <- auth.authorize(context.Background())
 		}(i)
 	}
 
@@ -844,9 +804,9 @@ func TestConcurrentTokenAcquisition(t *testing.T) {
 		t.Logf("Success! Only %d acquisition API call made despite %d concurrent goroutines", acquireCount, numGoroutines)
 	}
 
-	// Verify authenticator is now initialized
-	if !auth.isInitialized() {
-		t.Error("Should be initialized after authorize()")
+	// Verify there is a token now
+	if !auth.hasToken() {
+		t.Error("Should have a token after authorize()")
 	}
 
 	// Verify token was set
@@ -877,8 +837,6 @@ func TestConcurrentSetAuthHeader(t *testing.T) {
 		Token:    &jwtToken{Access: "test-access-token", Refresh: "test-refresh-token"},
 		Tenant:   "test-tenant",
 	}
-	auth.authCond = sync.NewCond(&auth.mu)
-	auth.setInitialized(true)
 
 	const numGoroutines = 100
 	done := make(chan bool, numGoroutines)
@@ -955,9 +913,6 @@ func TestConcurrentRefreshWithExpiredRefreshToken(t *testing.T) {
 		Password:  "testpass",
 		Token:     &jwtToken{Access: "old-token", Refresh: "expired-refresh"},
 	}
-	auth.authCond = sync.NewCond(&auth.mu)
-	auth.reuseWindow = time.Hour // concurrent callers reuse the leader's token
-	auth.setInitialized(true)    // Simulate already initialized
 
 	const numGoroutines = 10
 	done := make(chan error, numGoroutines)
@@ -965,7 +920,7 @@ func TestConcurrentRefreshWithExpiredRefreshToken(t *testing.T) {
 	// All goroutines try to refresh simultaneously
 	for i := 0; i < numGoroutines; i++ {
 		go func(id int) {
-			done <- auth.authorize()
+			done <- authorizeRejected(auth, bearer("old-token"))
 		}(i)
 	}
 
@@ -1047,8 +1002,6 @@ func TestExtremeConcurrency500Goroutines(t *testing.T) {
 		Password:  "testpass",
 		Token:     &jwtToken{}, // Empty token - will trigger acquisition
 	}
-	auth.authCond = sync.NewCond(&auth.mu)
-	auth.reuseWindow = time.Hour // concurrent callers reuse the leader's token
 
 	// Launch 500 concurrent goroutines
 	const numGoroutines = 500
@@ -1066,7 +1019,7 @@ func TestExtremeConcurrency500Goroutines(t *testing.T) {
 	for i := 0; i < numGoroutines; i++ {
 		go func(id int) {
 			// Each goroutine calls authorize (which will trigger token acquisition)
-			err := auth.authorize()
+			err := auth.authorize(context.Background())
 
 			results.Lock()
 			if err == nil {
@@ -1120,9 +1073,9 @@ func TestExtremeConcurrency500Goroutines(t *testing.T) {
 		t.Errorf("Expected token-1, got %s", finalToken)
 	}
 
-	// Verify initialized
-	if !auth.isInitialized() {
-		t.Error("Authenticator should be initialized")
+	// Verify there is a token
+	if !auth.hasToken() {
+		t.Error("Authenticator should have a token")
 	}
 
 	t.Logf("✅ Stress test PASSED!")
@@ -1182,8 +1135,6 @@ func TestNoEmptyTokenDuringRefresh(t *testing.T) {
 		Password:  "testpass",
 		Token:     &jwtToken{}, // Start with empty token to force refresh
 	}
-	auth.authCond = sync.NewCond(&auth.mu)
-	auth.reuseWindow = time.Hour // concurrent callers reuse the leader's token
 
 	const numGoroutines = 50
 	done := make(chan error, numGoroutines)
@@ -1196,7 +1147,7 @@ func TestNoEmptyTokenDuringRefresh(t *testing.T) {
 
 			// Simulate the flow in setupHeaders:
 			// 1. Call authorize() - should wait if refresh in progress
-			err := auth.authorize()
+			err := auth.authorize(context.Background())
 			if err != nil {
 				done <- err
 				return

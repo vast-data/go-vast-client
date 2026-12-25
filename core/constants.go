@@ -9,6 +9,7 @@ const (
 	HeaderAuthorization = "Authorization"
 	HeaderContentType   = "Content-Type"
 	HeaderContentLength = "Content-Length"
+	HeaderDate          = "Date"
 	HeaderUserAgent     = "User-Agent"
 	HeaderXTenantName   = "X-Tenant-Name"
 )

@@ -314,10 +314,8 @@ func consolidateHeaders(s RESTSession, customHeaders []http.Header) http.Header 
 func setupHeaders(s RESTSession, r *http.Request, headers http.Header) error {
 	// Lazy authentication: authorize on first use
 	auth := s.GetAuthenticator()
-	if !auth.isInitialized() {
-		if err := auth.authorize(); err != nil {
-			return err
-		}
+	if err := auth.authorize(r.Context()); err != nil {
+		return err
 	}
 
 	// Set authentication headers
@@ -431,6 +429,7 @@ func doRequest(ctx context.Context, s *VMSSession, verb, url string, body Params
 	statusCode = response.StatusCode
 	if err = validateResponse(response, config.Host, config.Port); err != nil {
 		// Non-2xx: body consumed into ApiError; defer sees result=nil + statusCode.
+		s.auth.reject(req.Header.Get(HeaderAuthorization), err)
 		return nil, err
 	}
 
@@ -447,7 +446,7 @@ func doRequestWithRetries(ctx context.Context, s *VMSSession, verb, url string, 
 		err    error
 		result Renderable
 	)
-	for i := 0; i < maxRetries; i++ {
+	for range maxRetries {
 		result, err = doRequest(ctx, s, verb, url, body, headers)
 		if apiErr, ok := asApiError(err); ok {
 			statusCode := apiErr.StatusCode
@@ -456,7 +455,7 @@ func doRequestWithRetries(ctx context.Context, s *VMSSession, verb, url string, 
 					// Not related to identify auth error.
 					break
 				}
-				if authErr := s.auth.authorize(); authErr != nil {
+				if authErr := s.auth.authorize(ctx); authErr != nil {
 					return nil, authErr
 				}
 				continue
